@@ -4,7 +4,7 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from datetime import date, timedelta
 from collections import Counter
-import sqlite3, os, csv, io, re, json, zipfile, hashlib, datetime, threading, sys, secrets, contextvars, time, logging
+import os, csv, io, re, json, zipfile, hashlib, datetime, threading, sys, secrets, contextvars, time, logging
 from contextlib import contextmanager
 
 # Load LDAP authentication once at application startup. Keep import failures
@@ -36,13 +36,15 @@ if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
     BASE=Path(sys._MEIPASS)
 else:
     BASE=Path(__file__).resolve().parents[1]
-# SQLite stays local; Ariba workbooks may be read from a OneDrive-synced folder.
+# SQL Server stores all application data; Ariba workbooks are read from the configured intake folder.
 DATA_DIR=Path(os.environ.get('JSW_DATA_DIR', str(BASE/'PO_Database'))).expanduser().resolve()
 DATA_DIR.mkdir(parents=True,exist_ok=True)
 ARIBA_SOURCE_DIR=Path(os.environ.get('JSW_ARIBA_SOURCE_DIR') or str(DATA_DIR)).expanduser().resolve()
 ARIBA_SOURCE_DIR.mkdir(parents=True,exist_ok=True)
-DB=DATA_DIR/'jsw_prpo.db'
-DB.parent.mkdir(parents=True,exist_ok=True)
+# Retained only as a legacy local-path identifier for file exclusion/status UI.
+# Production database operations use the centrally configured SQL Server backend.
+DB=DATA_DIR/'_test_only.sqlite'  # referenced only by tests.sqlite_backend
+
 app=FastAPI(title='JSW PR-to-PO Control Tower',version='1.0.0')
 BUILD_ID='JSW-PRPO-DEPARTMENT-ISOLATION-NA-EXPORT-14DEC2026'
 
@@ -76,7 +78,7 @@ def _ensure_auth_sessions(c):
         expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
         employee_key TEXT, last_seen_at TEXT, last_activity_at TEXT
     )""")
-    columns = {r['name'] for r in c.execute('PRAGMA table_info(auth_sessions)')}
+    columns = c.columns('auth_sessions')
     for name in ('employee_key', 'last_seen_at', 'last_activity_at'):
         if name not in columns:
             c.execute(f'ALTER TABLE auth_sessions ADD COLUMN {name} TEXT')
@@ -312,7 +314,7 @@ async def prevent_stale_dashboard_cache(request: Request, call_next):
     return response
 
 
-# Report ingestion runs separately from web-server startup. The existing SQLite
+# Report ingestion runs separately from web-server startup. The central SQL Server
 # snapshots remain readable while a new/revised report is imported in the background.
 _import_lock = threading.Lock()
 _import_thread = None
@@ -625,24 +627,19 @@ def step_vertical(step):
 
 @contextmanager
 def db():
-    """Yield a configured SQLite connection and always close it.
+    """Yield a request-scoped SQL Server connection with commit/rollback safety.
 
-    sqlite3.Connection's built-in context manager only commits/rolls back;
-    it does not close the connection. Explicitly closing is essential for a
-    long-running multi-user server.
+    Production defaults to SQL Server and fails closed when IT has not supplied
+    its private .env settings. A separate SQLite adapter is used only by the unit-test suite.
     """
-    c=sqlite3.connect(DB, timeout=60)
-    c.row_factory=sqlite3.Row
+    from app.database.sqlserver import connect
+    c=connect()
     try:
-        c.execute('PRAGMA foreign_keys=ON')
-        c.execute('PRAGMA busy_timeout=60000')
-        c.execute('PRAGMA cache_size=-64000')
-        c.execute('PRAGMA temp_store=MEMORY')
         yield c
-        if c.in_transaction:
+        if getattr(c, 'in_transaction', False):
             c.commit()
     except Exception:
-        if c.in_transaction:
+        if getattr(c, 'in_transaction', False):
             c.rollback()
         raise
     finally:
@@ -728,11 +725,11 @@ def _resolve_department_scope(user, c=None):
     user=dict(user or {})
     if user.get('role')!='DEPARTMENT_USER':
         return user
-    own_db=c is None
+    if c is None:
+        with db() as conn:
+            return _resolve_department_scope(user, conn)
     conn=c
     try:
-        if own_db:
-            conn=sqlite3.connect(DB,timeout=30); conn.row_factory=sqlite3.Row
         target=_norm_department_key(user.get('department'))
         plants=[str(x).strip() for x in (user.get('plantCodes') or []) if str(x).strip()]
         if not plants and user.get('plantCode'):
@@ -753,9 +750,6 @@ def _resolve_department_scope(user, c=None):
     except Exception:
         user['storage_locations']=[]
         user['storage_location_pairs']=[]
-    finally:
-        if own_db and conn is not None:
-            conn.close()
     return user
 
 def _append_department_pair_scope(where, args, alias='', *, po_table=False):
@@ -2655,11 +2649,8 @@ def export_csv(q:str='',business:str='',plant:str='',location:str='',sourcing:st
 
 # -------------------- Local PO_Database folder ingestion --------------------
 def _create_database_schema():
-    DB.parent.mkdir(parents=True,exist_ok=True)
     with db() as c:
-        c.execute('PRAGMA journal_mode=WAL')
-        c.execute('PRAGMA synchronous=NORMAL')
-        c.executescript("""
+        c.execute_script("""
         CREATE TABLE IF NOT EXISTS snapshot_runs(
           id INTEGER PRIMARY KEY AUTOINCREMENT, report_date TEXT NOT NULL UNIQUE,
           file_name TEXT NOT NULL, imported_at TEXT NOT NULL,
@@ -2714,7 +2705,7 @@ def _create_database_schema():
         CREATE INDEX IF NOT EXISTS idx_po_snapshot_creator ON po_records(snapshot_id,pr_creator_name);
         """)
         ensure_app_meta(c)
-        cols={r[1] for r in c.execute("PRAGMA table_info(snapshot_runs)")}
+        cols=c.columns('snapshot_runs')
         if "file_hash" not in cols:
             c.execute("ALTER TABLE snapshot_runs ADD COLUMN file_hash TEXT")
         if "file_size" not in cols:
@@ -2724,14 +2715,14 @@ def _create_database_schema():
         for column in ("pending_source_rows","pending_skipped_rows","po_source_rows","po_skipped_rows","nfa_source_rows","nfa_skipped_rows"):
             if column not in cols:
                 c.execute(f"ALTER TABLE snapshot_runs ADD COLUMN {column} INTEGER DEFAULT 0")
-        po_cols={r[1] for r in c.execute("PRAGMA table_info(po_records)")}
+        po_cols=c.columns('po_records')
         added_po_metadata=False
         for column in ("purchasing_group","pac","material_group","description","pr_document_type"):
             if column not in po_cols:
                 c.execute(f"ALTER TABLE po_records ADD COLUMN {column} TEXT")
                 added_po_metadata=True
         if added_po_metadata:
-            # Existing PO rows cannot be backfilled from SQLite because these fields
+            # Existing PO rows cannot be backfilled from the prior local database because these fields
             # were never stored. Re-read retained source workbooks once, preserving
             # all other snapshot metadata and replacing only the same report-date rows.
             c.execute("UPDATE snapshot_runs SET file_hash=NULL,file_size=NULL,file_mtime_ns=NULL")
@@ -3038,7 +3029,7 @@ def scan_po_database_folder():
     """Import every Ariba workbook, parsing up to two independent files concurrently.
 
     Same-report-date files are kept sequential to preserve the existing
-    'later modified file wins' replacement rule. SQLite commits remain protected
+    'later modified file wins' replacement rule. SQL Server transactions protect
     by transactions and busy_timeout; snapshots are retained for the rolling 30-day window.
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -3226,7 +3217,7 @@ def import_status():
                 public_snapshots=[dict(r) for r in c.execute(
                     'SELECT id,report_date FROM snapshot_runs ORDER BY report_date'
                 )]
-        except sqlite3.Error:
+        except Exception:
             # Status polling should not break access to already committed data.
             pass
         return {
@@ -3251,9 +3242,9 @@ def import_status():
             latest_imported_at=row['imported_at'] if row else None
             latest_snapshot_id=row['id'] if row else None
             snapshots=[dict(r) for r in c.execute('SELECT report_date,file_name,imported_at,pending_rows,po_rows,nfa_rows,pending_source_rows,pending_skipped_rows,po_source_rows,po_skipped_rows,nfa_source_rows,nfa_skipped_rows FROM snapshot_runs ORDER BY report_date')]
-    except sqlite3.Error as exc:
+    except Exception as exc:
         state['error']=str(exc)
-    return {'data_folder':str(DATA_DIR),'ariba_source_folder':str(ARIBA_SOURCE_DIR),'database':str(DB),'latest_report_date':latest_date,'latest_imported_at':latest_imported_at if 'latest_imported_at' in locals() else None,'latest_snapshot_id':latest_snapshot_id if 'latest_snapshot_id' in locals() else None,'snapshots':snapshots,'auto_scan_enabled':True,'scan_interval_seconds':_AUTO_SCAN_INTERVAL,**state}
+    return {'data_folder':str(DATA_DIR),'ariba_source_folder':str(ARIBA_SOURCE_DIR),'database':'Microsoft SQL Server (central)','latest_report_date':latest_date,'latest_imported_at':latest_imported_at if 'latest_imported_at' in locals() else None,'latest_snapshot_id':latest_snapshot_id if 'latest_snapshot_id' in locals() else None,'snapshots':snapshots,'auto_scan_enabled':True,'scan_interval_seconds':_AUTO_SCAN_INTERVAL,**state}
 
 @app.post('/api/import-now')
 def import_now():
@@ -3289,7 +3280,7 @@ def _ensure_supply_admin_tables(c):
     )""")
     # Backward-compatible migration for databases created before email-based
     # employee identity was added to the administration centre.
-    user_cols={r['name'] for r in c.execute('PRAGMA table_info(dashboard_users)').fetchall()}
+    user_cols=c.columns('dashboard_users')
     if 'email' not in user_cols:
         c.execute("ALTER TABLE dashboard_users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
     c.execute("CREATE INDEX IF NOT EXISTS idx_dashboard_users_email ON dashboard_users(LOWER(email))")

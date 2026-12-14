@@ -1,14 +1,10 @@
 """JSW PR-to-PO Control Tower server launcher.
 
-SQLite interim deployment:
-- One Uvicorn process; FastAPI/Starlette runs synchronous endpoints in its
-  worker thread-pool, allowing concurrent requests from multiple users.
-- One process also owns the Ariba background scanner/import scheduler, avoiding
-  duplicate import workers and SQLite write contention.
-- SQLite WAL, per-request connections and busy_timeout are configured by app.
-
-For the later SQL Server deployment, review worker count and background-worker
-ownership with IT before scaling out to multiple processes/servers.
+Production database: Microsoft SQL Server only.
+- SQL Server connection pooling and health checks are configured in app.database.sqlserver.
+- IT owns the private .env file and supplies SQL Server / AD settings.
+- The Ariba import scheduler remains single-owner in this deployment; coordinate
+  worker ownership before running multiple application instances.
 """
 from __future__ import annotations
 
@@ -31,7 +27,7 @@ def load_environment() -> None:
 def main() -> int:
     load_environment()
     parser = argparse.ArgumentParser(description="JSW PR-to-PO Control Tower")
-    parser.add_argument("--host", default=os.getenv("JSW_BIND_HOST", "0.0.0.0"))
+    parser.add_argument("--host", default=os.getenv("JSW_BIND_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.getenv("JSW_BIND_PORT", "8000")))
     parser.add_argument("--log-level", choices=("critical", "error", "warning", "info", "debug"),
                         default=os.getenv("JSW_LOG_LEVEL", "info"))
@@ -43,10 +39,8 @@ def main() -> int:
         parser.error("--port must be between 1 and 65535")
 
     os.chdir(BASE_DIR)
-    # Exactly one web process owns the SQLite-backed import scheduler in this
-    # interim deployment. Concurrent HTTP requests are still handled by ASGI's
-    # thread pool; do not increase process workers until DB/worker coordination
-    # is migrated to the centrally managed SQL Server architecture.
+    # One process owns the folder scanner/import scheduler. SQL Server supports
+    # concurrent request connections through the configured connection pool.
     if args.no_import_worker:
         os.environ["JSW_RUN_IMPORT_WORKER"] = "0"
     else:
@@ -62,7 +56,7 @@ def main() -> int:
     print(f"Bind address: {args.host}:{args.port}")
     print("Concurrency: one ASGI process with request thread-pool")
     print(f"Ariba background scanner: {'disabled' if args.no_import_worker else 'enabled'}")
-    print("Database: interim SQLite; use only on a single server host")
+    print("Database: Microsoft SQL Server (configured by IT in the private .env)")
     uvicorn.run(
         "app.main:app",
         host=args.host,
