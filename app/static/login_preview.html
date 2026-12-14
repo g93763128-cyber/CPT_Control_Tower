@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#063b78">
+<title>JSW Steel Dolvi | PR-to-PO Control Tower</title>
+<style>
+:root{--navy:#082e68;--blue:#0757ad;--ink:#092f70;--line:#b7cce8}
+*{box-sizing:border-box}
+html,body{width:100%;height:100%;margin:0}
+body{font-family:Inter,"Segoe UI",Arial,sans-serif;background:#073b78;color:var(--ink);overflow:hidden}
+.login-shell{width:100%;height:100vh;height:100dvh;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);overflow:hidden;background:#073b78}
+.visual{position:relative;min-width:0;min-height:0;overflow:hidden;background:#063b78}
+.visual img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;object-position:center center}
+.login-side{min-width:0;min-height:0;display:flex;align-items:center;justify-content:center;padding:clamp(12px,1.6vw,24px);background:linear-gradient(145deg,#eaf3ff,#d9e9ff)}
+.login-card{position:relative;width:min(100%,560px);padding:clamp(20px,2vw,30px);background:rgba(248,251,255,.98);border:1px solid #d4e3f5;border-radius:25px;box-shadow:0 20px 60px #001d4b38;overflow:hidden}
+.login-card:before{content:"";position:absolute;right:-22px;top:-32px;width:175px;height:70px;background:#e51d35;border-radius:50%;transform:rotate(17deg)}
+h1{position:relative;margin:0;color:#082f72;font-size:clamp(30px,2.5vw,40px);line-height:1.05;font-weight:900;letter-spacing:-1.5px}
+.subtitle{margin:6px 0 14px;color:#304b73;font-size:clamp(14px,1.1vw,17px);font-weight:600}
+.ad-band{display:flex;align-items:center;gap:12px;padding:11px 14px;margin-bottom:16px;border-radius:28px;background:#dcecff;color:#092f70;font-size:clamp(12px,.95vw,14px);font-weight:750}
+.windows{font-size:24px;line-height:1}
+.field{margin:0 0 13px}
+.field label{display:block;margin:0 0 7px;color:#101f3d;font-size:14px;font-weight:850}
+.input-wrap{position:relative}
+.field input{width:100%;height:49px;padding:0 48px 0 15px;border:1.5px solid #a7c0e0;border-radius:13px;background:#f9fcff;color:#102e5d;font-size:15px;outline:none;box-shadow:0 3px 8px #173d6b10}
+.field input:focus{border-color:#1268bf;box-shadow:0 0 0 3px #1268bf20}
+.toggle{position:absolute;right:9px;top:50%;transform:translateY(-50%);width:36px;height:36px;border:0;border-radius:8px;background:transparent;color:#092f70;font-size:20px;cursor:pointer}
+.toggle:hover{background:#e8f1fc}
+.login-btn{width:100%;height:52px;margin-top:3px;border:0;border-radius:14px;background:linear-gradient(100deg,#0754ae,#073b91);color:#fff;font-size:19px;font-weight:900;cursor:pointer;box-shadow:0 9px 20px #063d8b35}
+.login-btn:disabled{opacity:.7;cursor:wait}
+.error{min-height:18px;margin:8px 0 0;color:#b42332;font-size:12px;font-weight:700}
+.company{display:flex;align-items:center;gap:12px;margin-top:14px;color:#102f65;font-weight:900;font-size:15px}
+.company:before,.company:after{content:"";height:1px;background:#a8bfdc;flex:1}
+.plants{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
+.plant{text-align:center;padding:8px 6px;border:1px solid #ccdbed;border-radius:12px;background:#eef5ff;color:#0b3473;font-weight:850;font-size:14px;box-shadow:0 4px 10px #123b6b12}
+.footer{text-align:center;margin-top:9px;color:#788ba5;font-size:10px}
+.developer-credit{position:fixed;right:18px;bottom:12px;z-index:5;display:flex;align-items:center;gap:7px;color:#153c70;font-size:12px;font-weight:750;text-decoration:none;background:#f8fbffdc;border:1px solid #c9d9ed;border-radius:18px;padding:7px 12px;box-shadow:0 3px 12px #163b6818}.developer-credit:hover{background:#fff;color:#0757ad}.developer-icon{display:inline-flex;align-items:center;justify-content:center;min-width:21px;height:19px;padding:0 3px;border-radius:5px;background:#e3efff;color:#0757ad;font-family:Consolas,monospace;font-size:11px;font-weight:900;letter-spacing:-1px}
+@media(max-height:850px) and (min-width:851px){
+ .login-side{padding:9px}.login-card{padding:16px 22px;border-radius:19px}
+ h1{font-size:32px}.subtitle{margin:4px 0 9px;font-size:13px}
+ .ad-band{padding:8px 12px;margin-bottom:10px;font-size:11px}
+ .field{margin-bottom:8px}.field label{margin-bottom:4px}.field input{height:42px}
+ .login-btn{height:45px;font-size:16px}
+ .company{margin-top:8px;font-size:13px}.plants{margin-top:7px;gap:7px}.plant{padding:6px;font-size:12px}.footer{margin-top:6px}
+}
+@media(max-width:900px){
+ body{overflow:auto}.login-shell{height:auto;min-height:100vh;display:flex;flex-direction:column;overflow:visible}
+ .visual{height:36vh;min-height:220px;max-height:340px;flex:none}
+ .login-side{min-height:61vh;padding:18px 14px 24px}
+ .login-card{width:min(100%,600px);padding:24px}
+}
+@media(max-width:480px){
+ .visual{height:31vh;min-height:205px}.login-side{padding:13px}
+ .login-card{padding:21px 17px;border-radius:18px}
+ h1{font-size:34px}.field input{height:49px}.login-btn{height:51px}
+ .plants{gap:6px}.plant{font-size:12px;padding:9px 4px}
+}
+</style>
+</head>
+<body>
+<main class="login-shell">
+ <section class="visual" aria-label="JSW Steel Dolvi Central Planning Team PR-to-PO Control Tower">
+  <img src="/static/cpt_login_hero.webp" alt="JSW Steel Dolvi, Central Planning Team, Service, Supply, Capex and PR-to-PO Control Tower">
+ </section>
+ <section class="login-side">
+  <div class="login-card">
+   <h1>Sign In</h1>
+   <p class="subtitle">Access the PR-to-PO Control Tower</p>
+   <div class="ad-band"><span class="windows">▦</span><span>Sign in with your <strong>JSW AD email ID and System / AD password</strong></span></div>
+   <form id="jswLoginForm">
+    <div class="field">
+     <label for="username">JSW AD Email ID</label>
+     <div class="input-wrap"><input id="username" name="username" autocomplete="username" type="email" inputmode="email" placeholder="Enter your JSW email address" required></div>
+    </div>
+    <div class="field">
+     <label for="password">System / AD Password</label>
+     <div class="input-wrap">
+      <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter your Password" required>
+      <button class="toggle" id="togglePassword" type="button" aria-label="Show password" title="Show password">◉</button>
+     </div>
+    </div>
+    <button class="login-btn" id="submitButton" type="submit">↪ &nbsp; Sign In</button>
+    <div class="error" id="error" role="alert"></div>
+   </form>
+   
+   <div class="company">JSW Steel Ltd.</div>
+   <div class="plants"><div class="plant">▥ &nbsp; Dolvi</div><div class="plant">▥ &nbsp; Salav</div><div class="plant">▥ &nbsp; Anjar</div></div>
+   <div class="footer">Central Planning Team (CPT) · PR-to-PO Control Tower</div>
+  </div>
+ </section>
+</main>
+<a class="developer-credit" href="mailto:gourav.kulaste@jsw.in" aria-label="Contact developer by email"><span class="developer-icon" aria-hidden="true">&lt;/&gt;</span><span>gourav.kulaste@jsw.in</span></a>
+<script>
+const passwordInput=document.getElementById('password');
+document.getElementById('togglePassword').addEventListener('click',function(){
+ const show=passwordInput.type==='password';passwordInput.type=show?'text':'password';
+ this.textContent=show?'◎':'◉';this.setAttribute('aria-label',show?'Hide password':'Show password');
+ this.title=show?'Hide password':'Show password';
+});
+document.getElementById('jswLoginForm').addEventListener('submit',async function(e){
+ e.preventDefault();
+ const button=document.getElementById('submitButton'),error=document.getElementById('error');
+ button.disabled=true;button.textContent='Signing in…';error.textContent='';error.style.color='#b42332';
+ try{
+  const email=document.getElementById('username').value.trim();
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new Error('Enter your registered JSW AD email ID.');
+  const response=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',cache:'no-store',
+   body:JSON.stringify({username:email,password:passwordInput.value})});
+  const data=await response.json();
+  if(!response.ok)throw new Error(data.detail||'JSW authentication failed.');
+  if(data.accessAssigned===false){
+   error.style.color='#137547';
+   error.textContent=data.message||'JSW authentication successful. Application access is pending administrator assignment.';
+   passwordInput.value='';
+   return;
+  }
+  if(data.authenticated===true && data.user){
+   window.location.replace('/');
+   return;
+  }
+  throw new Error('Authentication response was incomplete. Please contact the administrator.');
+ }catch(err){error.textContent=err.message||'Unable to sign in. Please try again.';}
+ finally{button.disabled=false;button.textContent='↪  Sign In';}
+});
+</script>
+</body>
+</html>

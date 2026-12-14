@@ -1,0 +1,276 @@
+<!doctype html><html lang="en"><head><meta name="jsw-dashboard-build" content="JSW-PRPO-CENTRAL-ACCESS-12DEC2026"><meta charset="utf-8">\n<meta name="jsw-build" content="JSW-PRPO-CENTRAL-ACCESS-12DEC2026"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JSW | PR to PO Control Tower · Web Refactored Build</title>
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+<link rel="stylesheet" href="/static/css/dashboard.css?v=centralroles2">
+</head><body>
+<header class="topbar"><div class="topbar-title">Supply PR to PO Control Tower <span>PROCUREMENT PERFORMANCE MONITOR</span></div><div class="topbar-right"><span id="updated">Latest report: loading…</span><em id="viewContext" class="view-context">DEFAULT VIEW · SUPPLY</em><span id="userRoleBadge" class="view-context" style="display:none"></span><button id="userLogout" class="btn secondary" style="display:none" type="button">Logout</button></div></header>
+<aside class="app-sidebar" id="sideNav">
+  <div class="sidebar-logo"><img src="/static/jsw_logo_sidebar.jpg?v=3" alt="JSW Steel"></div>
+  <div class="sidebar-brand"><div class="sidebar-eyebrow">PROCUREMENT<br>INTELLIGENCE</div><div class="sidebar-title">PR to PO<br>Control Tower</div></div>
+  <div class="sidebar-rule"></div>
+  <nav class="sidebar-menu">
+    <a class="active" href="#overview" data-tab="overview"><span class="navicon">⌂</span><span>Dashboard</span></a>
+    <a href="#tracker" data-tab="tracker"><span class="navicon">▤</span><span>PR Search</span></a>
+    <a href="#movement" data-tab="movement"><span class="navicon">↗</span><span>Movement Tracker</span></a>
+    <a href="#ownership" data-tab="ownership"><span class="navicon">◉</span><span>Vertical &amp; Owners</span></a>
+    <a href="#storage" data-tab="storage"><span class="navicon">▦</span><span>Department (Str. Loc.)</span></a>
+    <a href="#data" data-tab="data"><span class="navicon">◷</span><span>Database</span></a>
+    <a href="#settings" data-tab="settings"><span class="navicon">⚙</span><span>Settings</span></a>
+  </nav>
+  <div class="sidebar-wave"></div><div class="sidebar-footer">© 2026 <a href="mailto:gourav.kulaste@jsw.in">gourav.kulaste@jsw.in</a><br>All rights reserved.</div>
+</aside>
+<main id="overview"><div class="toolbar"><div><b>Executive Overview</b><div class="subtitle">Procurement performance, ownership and PR movement</div></div></div>
+<section class="coverage-banner" id="coverageBanner" aria-label="Reporting period and data coverage">
+  <div class="coverage-banner-title"><span class="coverage-icon">▦</span> REPORTING PERIOD &amp; DATA COVERAGE</div>
+  <div class="coverage-banner-main"><strong>FY 2026–27</strong><span>April 2026 – March 2027</span><span class="coverage-through" id="coverageThrough">Data through —</span></div>
+  <div class="coverage-banner-latest">
+    <div class="coverage-banner-latest-text">Latest data fetched from Ariba report: <strong id="coverageLatestDate">—</strong></div>
+    <button type="button" class="btn secondary coverage-refresh-btn" id="userRefreshBtn" onclick="refreshDashboardNow()" title="Reload the latest report already committed to the shared database">↻ Refresh dashboard</button>
+  </div>
+</section>
+<div class="callout" id="dataNote" style="display:none">Loading report metadata…</div>
+
+<section class="filters">
+<div class="location-quick-scope" id="locationQuickScope" hidden aria-label="Quick plant location selection">
+  <div class="location-quick-copy"><strong>QUICK LOCATION VIEW</strong><span>Select a plant location to view its ongoing Supply PRs. This changes your view only.</span></div>
+  <div class="location-quick-actions">
+    <button type="button" class="location-quick-btn" data-quick-location="Dolvi">Dolvi</button>
+    <button type="button" class="location-quick-btn" data-quick-location="Salav">Salav</button>
+    <button type="button" class="location-quick-btn" data-quick-location="Anjar">Anjar Gujarat</button>
+    <button type="button" class="location-quick-reset" id="resetQuickLocation">Reset selection</button>
+  </div>
+  <span class="location-quick-status" id="locationQuickStatus" aria-live="polite">All configured locations</span>
+</div>
+<input type="hidden" id="scope" value="focus"><div class="filter-field"><label>COMPANY SCOPE · SELECT ONE OR MORE</label><details class="multi" id="businessMulti"><summary id="businessSummary">JSW Steel Ltd.</summary><div class="multi-menu"><input class="multi-search" type="search" placeholder="Search company…"><div class="multi-options" id="businessOptions"></div><div class="multi-actions"><button type="button" class="mini-btn" data-select-all="business">Select all</button><button type="button" class="mini-btn" data-clear="business">Clear</button></div></div></details></div><div><label>PROCUREMENT VERTICAL</label><select id="prPrefix"><option value="supply" selected>Supply</option><option value="service">Service</option><option value="capex">Capex</option><option value="all">All procurement verticals</option><option value="other">Other / Unclassified prefixes</option></select><div class="smallnote">PR category is identified automatically from the requisition number.</div></div><div class="filter-field"><label>LOCATION</label><details class="multi" id="locationMulti"><summary id="locationSummary">All locations</summary><div class="multi-menu"><input class="multi-search" type="search" placeholder="Search location…" aria-label="Search location"><div class="multi-options" id="locationOptions"></div><div class="multi-actions"><button type="button" class="mini-btn" data-select-all="location">Select all</button><button type="button" class="mini-btn" data-clear="location">Clear</button></div></div></details></div><div class="filter-field"><label>PLANT · MANUAL SELECTION</label><details class="multi" id="plantMulti"><summary id="plantSummary">All plants</summary><div class="multi-menu"><input class="multi-search" type="search" placeholder="Search plant…" aria-label="Search plant"><div class="multi-options" id="plantOptions"></div><div class="multi-actions"><button type="button" class="mini-btn" data-select-all="plant">Select all</button><button type="button" class="mini-btn" data-clear="plant">Clear</button></div></div></details></div><div class="filter-field"><label>SOURCING GROUP</label><details class="multi" id="sourcingMulti"><summary id="sourcingSummary">All groups</summary><div class="multi-menu"><input class="multi-search" type="search" placeholder="Search sourcing group…" aria-label="Search sourcing group"><div class="multi-options" id="sourcingOptions"></div><div class="multi-actions"><button type="button" class="mini-btn" data-select-all="sourcing">Select all</button><button type="button" class="mini-btn" data-clear="sourcing">Clear</button></div></div></details></div><div class="filter-field"><label>WORKFLOW STAGE</label><details class="multi" id="stepMulti"><summary id="stepSummary">All stages</summary><div class="multi-menu"><input class="multi-search" type="search" placeholder="Search workflow stage…" aria-label="Search workflow stage"><div class="multi-options" id="stepOptions"></div><div class="multi-actions"><button type="button" class="mini-btn" data-select-all="step">Select all</button><button type="button" class="mini-btn" data-clear="step">Clear</button></div></div></details></div><div class="filter-field"><label>TAT STATUS</label><details class="multi" id="tatMulti"><summary id="tatSummary">All TAT statuses</summary><div class="multi-menu"><input class="multi-search" type="search" placeholder="Search tat status…" aria-label="Search tat status"><div class="multi-options" id="tatOptions"></div><div class="multi-actions"><button type="button" class="mini-btn" data-select-all="tat">Select all</button><button type="button" class="mini-btn" data-clear="tat">Clear</button></div></div></details></div><div class="filter-field"><label>TASK OWNER</label><details class="multi" id="task_ownerMulti"><summary id="task_ownerSummary">All task owners</summary><div class="multi-menu"><input class="multi-search" type="search" placeholder="Search task owner…" aria-label="Search task owner"><div class="multi-options" id="task_ownerOptions"></div><div class="multi-actions"><button type="button" class="mini-btn" data-select-all="task_owner">Select all</button><button type="button" class="mini-btn" data-clear="task_owner">Clear</button></div></div></details></div><div class="filter-field"><label>Department</label><div class="smallnote" style="margin:-3px 0 5px">Filter PRs by Department</div><details class="multi" id="storage_locationMulti"><summary id="storage_locationSummary">All Departments</summary><div class="multi-menu"><input class="multi-search" type="search" placeholder="Search Department…"><div class="multi-options" id="storage_locationOptions"></div><div class="multi-actions"><button type="button" class="mini-btn" data-select-all="storage_location">Select all</button><button type="button" class="mini-btn" data-clear="storage_location">Clear</button></div></div></details></div><div class="filter-apply-row"><span id="filterSelectionHint">Choose Supply scope and operational filters.</span><button type="button" class="apply-filters-btn" id="applyDashboardFilters">Apply Filters</button><button type="button" class="reset-filters-btn" id="resetDashboardFilters">Clear selections</button></div>
+</section>
+<section class="kpis"><div class="kpi"><div class="name">ONGOING PRs</div><div class="num" id="pending">—</div><div class="note">Distinct PRs without a PO record</div></div><div class="kpi"><div class="name">CPT</div><div class="num" id="kpiCpt">—</div><div class="note">Ongoing PRs at CPT workflow stages</div></div><div class="kpi"><div class="name">GBS</div><div class="num" id="kpiGbs">—</div><div class="note">Ongoing PRs at GBS workflow stages</div></div><div class="kpi"><div class="name">COMMERCIAL</div><div class="num" id="kpiCommercial">—</div><div class="note">Ongoing PRs at Commercial (LB) stages</div></div><div class="kpi"><div class="name">PR VALUE</div><div class="num" id="value">—</div><div class="note">Total value of ongoing PRs · once per PR</div></div><div class="kpi"><div class="name">PO CREATED</div><div class="num" id="po">—</div><div class="note">Distinct PRs with PO records across all retained database reports</div></div><div class="kpi tat-kpi-out" role="button" tabindex="0" aria-label="View TAT breakdown" onclick="openTatGuide()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openTatGuide()}"><div class="name">TAT BREAKDOWN</div><div class="note" style="margin-top:18px;font-size:17px;line-height:1.7"><span style="color:#b42318;font-weight:850;font-size:24px" id="outtat">—</span> <span>Out of TAT PRs</span><br><span style="color:#16804b;font-weight:850;font-size:24px" id="within">—</span> <span>Within TAT PRs</span></div></div><div class="kpi na-kpi" role="button" tabindex="0" aria-label="View unmapped pending PRs" onclick="openUnmappedPrs()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openUnmappedPrs()}"><div class="name">PR STATUS · NA / UNMAPPED</div><div class="num" id="naUnmapped">—</div><div class="note"><b id="naValue">₹—</b> PR value <span aria-hidden="true">·</span> Pending in 1.A / no-SLA stages</div></div></section>
+<div class="grid2">
+<section class="panel"><h3>Pending PRs by plant</h3><div class="desc">Distinct PR count by plant and location · overall Supply population and current location scope</div><div id="plantBars" class="bars"></div></section>
+<section class="panel"><h3>PR-to-PO Conversion</h3><div class="desc">Distinct PR counts for the overall Supply population and current filters</div><div class="kpis" style="grid-template-columns:repeat(2,minmax(0,1fr));margin:8px 0"><div class="kpi"><div class="name">PO CONVERSION</div><div class="num" id="conversionRate">—</div><div class="note">PO created ÷ (PO created + PO pending)</div></div><div class="kpi"><div class="name">PO PENDING</div><div class="num" id="conversionPending">—</div><div class="note">Pending PRs without a PO record</div></div></div><div class="tablewrap"><table><thead><tr><th>Vertical</th><th>Pending PRs</th><th>PO Created</th><th>PO Pending</th></tr></thead><tbody id="conversionRows"></tbody></table></div></section>
+</div>
+<div class="grid2">
+<section class="panel"><div class="toolbar"><div><h3>Priority Action Center</h3><div class="desc">High-value PRs, overdue tasks and cases with no movement in the weekly comparison</div><div class="smallnote" id="priorityScopeLabel">All departments in current dashboard scope</div></div><span class="tag" id="stagnantCount">Checking…</span></div><h4 style="margin:8px 0;color:#092b4c">High-value pending PRs</h4><div class="tablewrap"><table><thead><tr><th>PR</th><th>PR Creator Name</th><th>PR Value</th><th>Vertical</th><th>Department</th><th>Stage</th><th>Owner</th></tr></thead><tbody id="priorityRows"><tr><td colspan="6" class="empty">Loading priority cases…</td></tr></tbody></table></div></section>
+<section class="panel"><h3>Pending PRs by assigned vertical</h3><div class="desc">Distinct pending PRs · one latest active stage per PR</div><div id="verticalBars" class="bars"></div><div id="verticalPoRows" class="vertical-summary-grid"></div><div class="smallnote">Each pending PR is assigned once using its latest active workflow stage. If the three mapped vertical totals are below Pending PRs, the difference represents stages requiring mapping review.</div></section>
+</div>
+<div class="grid2">
+<section class="panel"><h3>Workflow bottlenecks</h3><div class="desc">Distinct pending PRs · each PR assigned once to its latest active stage</div><div id="stageBars" class="bars"></div></section>
+<section class="panel"><h3>TAT distribution</h3><div class="desc">Distinct pending PRs grouped into one TAT bucket per PR</div><div id="tatBars" class="bars"></div></section>
+</div>
+<div class="grid2">
+<section class="panel" style="grid-column:1 / -1"><div class="toolbar"><div><h3>Stagnant PR Watchlist</h3><div class="desc">PRs with no detected movement between the weekly baseline and latest report</div></div></div><div class="tablewrap"><table><thead><tr><th>PR</th><th>PR Creator Name</th><th>Value</th><th>Vertical</th><th>Previous Stage</th><th>Current Stage</th><th>Department</th></tr></thead><tbody id="stagnantRows"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody></table></div></section>
+</div>
+<section class="panel" id="storageWorkspace"><div class="toolbar"><div><h3>PRs by Department</h3><div class="desc">Distinct PR numbers by Department · Click multiple departments to include them; click again to remove</div></div><button class="btn secondary" id="clearStorageBtn">Clear storage filter</button></div><div class="department-selection-toolbar"><span id="departmentStorageSelectionCount">0 storage locations selected</span><div><button type="button" class="btn secondary" id="clearDepartmentStorageSelection">Clear selection</button><button type="button" class="btn" id="applyDepartmentStorageSelection">View selected PRs</button></div></div><div id="storageBars" class="bars"></div></section>
+<div class="grid2">
+<section class="panel movement-workspace" id="movement"><div class="movement-heading"><div><h3>PR Movement Tracker</h3><div class="desc">Compare two imported report snapshots to identify workflow changes, ownership changes, completed PRs and newly created PRs.</div></div><span class="movement-step">1 · Select comparison period</span></div><div class="movement-date-card"><div class="movement-date-fields"><div><label for="fromDate">FROM REPORT</label><select id="fromDate"></select></div><div class="movement-date-arrow" aria-hidden="true">→</div><div><label for="toDate">TO REPORT</label><select id="toDate"></select></div></div><div class="movement-date-action"><div class="smallnote">Default period: latest report vs. the closest available report at least 7 days earlier. Change dates for a custom comparison.</div><button class="btn" id="compareBtn">Compare dates</button></div></div><div class="movement-filter-card"><div class="movement-filter-heading"><div><b>2 · Refine the comparison</b><div class="smallnote">Both filters are optional. Leave them empty to assess all matching PRs.</div></div></div>
+ <div class="movement-filter-grid">
+  <div class="compare-input pr-entry"><label for="comparePRs">COMPARE SPECIFIC PR NUMBERS <span class="optional">Optional</span></label><textarea id="comparePRs" rows="3" placeholder="Paste PR numbers here&#10;Example: 1600692658, 1600698196&#10;One PR number per line also works"></textarea><div class="smallnote">Paste directly from Excel. Commas, spaces, tabs and line breaks are supported.</div></div>
+  <div class="compare-input movement-dept-filter"><label>DEPARTMENT / STORAGE LOCATION <span class="optional">Optional · multi-select</span></label><details class="multi" id="movementDepartmentMulti"><summary id="movementDepartmentSummary">All Departments</summary><div class="multi-menu"><input class="multi-search" id="movementDepartmentSearch" type="search" placeholder="Search Department…"><div class="multi-options" id="movementDepartmentOptions"></div><div class="multi-actions"><button type="button" class="mini-btn" id="movementDepartmentAll">Select all</button><button type="button" class="mini-btn" id="movementDepartmentClear">Clear</button></div></div></details><div class="smallnote">Department list combines storage locations across all retained historical Supply reports. Results still follow the selected comparison dates.</div></div>
+ </div>
+ <div class="movement-filter-actions"><button class="btn" id="compareSelectedBtn">Apply filters & compare</button><button class="btn secondary" id="weeklyExportBtn">Export follow-up Excel</button><button class="btn secondary" id="clearCompareBtn">Clear filters</button></div>
+</div><div id="movementSummary" class="empty">Loading comparison…</div><div id="movementTable"></div></section>
+<section id="ownership"><section class="panel"><h3>Vertical-wise owner workload</h3><div class="desc">Headline KPI cards remain overall for the selected Supply PR population. Each pending PR is counted once under its latest active workflow stage and current task owner. Owner totals reconcile to the Pending PR KPI.</div><div id="verticalOwnerPanels" class="vertical-owner-grid"></div><div id="ownerReconcileNote" class="smallnote" style="margin-top:10px"></div></section>
+<section class="panel owner-drilldown-panel" id="ownerDrilldownPanel" hidden>
+ <div class="toolbar">
+  <div><h3 id="ownerDrilldownTitle">Owner PR workload</h3><div class="desc" id="ownerDrilldownMeta">PRs assigned to the selected workflow owner.</div></div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn secondary" id="ownerDrilldownExport" type="button">Export selected PRs to Excel</button><button class="btn secondary" id="clearOwnerDrilldown" type="button">Clear selection</button></div>
+ </div>
+ <div class="owner-drilldown-status" id="ownerDrilldownStatus" aria-live="polite"></div>
+ <div class="tablewrap"><table><thead><tr><th>PR Number</th><th>PR Value</th><th>PR Creator</th><th>Plant / Location</th><th>Current Stage</th><th>TAT</th><th>Status</th></tr></thead><tbody id="ownerDrilldownRows"></tbody></table></div>
+ <div class="toolbar owner-drilldown-pager"><span id="ownerDrilldownPageInfo" class="smallnote"></span><div><button class="btn secondary" id="ownerDrilldownPrev" type="button" disabled>Previous</button> <button class="btn secondary" id="ownerDrilldownNext" type="button" disabled>Next</button></div></div>
+</section><section class="panel"><div class="toolbar"><div><h3>Pending PRs by PR Creator</h3><div class="desc">Overall distinct pending PRs per creator · same filters and PO exclusion as the Pending PR KPI</div><div class="smallnote" id="creatorReportSelection">Select a creator bar to open their PR list and enable the creator-wise Excel report.</div></div><button class="btn secondary" id="creatorReportExportBtn" disabled>Export creator report Excel</button></div><div id="creatorBars" class="bars"></div></section><section class="panel"><h3>Oldest pending PRs</h3><div class="desc">Highest TAT days in the selected report and filters</div><div class="tablewrap"><table><thead><tr><th>PR</th><th>PR Creator Name</th><th>TAT days</th><th>Plant</th><th>Sourcing</th><th>Stage</th><th>Task owner</th></tr></thead><tbody id="oldestRows"></tbody></table></div></section></section>
+</section>
+<section class="panel" id="tracker"><div class="toolbar"><div><h3>PR Master Tracker</h3><div class="desc">One row per PR. Multiple active task rows are shown as combined stage/owner values; open a PR for task-level details and report history.</div></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><select id="sortBy" style="min-width:210px"><option value="value_desc">Highest PR value first</option><option value="value_asc">Lowest PR value first</option><option value="tat_desc">Highest TAT first</option><option value="tat_asc">Lowest TAT first</option><option value="pr_asc">PR number ascending</option><option value="pr_desc">PR number descending</option></select><button class="btn" id="exportExcelBtn">Download Excel Report</button></div></div><div class="smallnote" style="margin:6px 0 10px">Downloads a presentation-ready Excel report with formatted headers, filters, readable columns, date and value formats.</div><div class="searchrow"><textarea id="search" rows="2" spellcheck="false" placeholder="Paste one or multiple PR numbers here (comma, space, tab or new line separated). You can also search Project ID, RFQ, PR creator, project owner, task owner or Department…"></textarea><button class="btn" id="searchBtn">Search PRs</button><button class="btn secondary" id="resetBtn">Clear filters</button><div class="search-hint">Multiple PR search: copy a PR number column from Excel and paste it here. <label id="searchAllCreatorsControl" style="display:none;align-items:center;gap:6px;margin-left:10px;font-size:11px"><input id="searchAllCreators" type="checkbox" style="width:auto"> Search outside default PR creator list for this query</label></div></div><div class="tablewrap search-results-wrap"><table class="search-results"><thead><tr><th>PR number</th><th>PR value</th><th>PR creator</th><th>Business / Plant</th><th>Current stage</th><th>Workflow vertical</th><th>Task owner / PO creator (separate from PR creator)</th><th>TAT Days</th><th>PO status / number</th></tr></thead><tbody id="records"><tr><td colspan="9" class="empty">Loading…</td></tr></tbody></table></div><div class="statusline"><span id="pageInfo">—</span><span id="resultCount">—</span></div><div class="toolbar" style="margin-top:10px"><button class="btn secondary" id="prevBtn">Previous</button><button class="btn secondary" id="nextBtn">Next</button></div></section>
+<section class="panel" id="data"><div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><div><h3>Historical report archive</h3><div class="desc">Rolling 30-day SQLite archive. Imported snapshots remain available for 30 days even after you delete source Excel files.</div></div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span id="scanReportsStatus" class="smallnote">Automatic folder scan runs every 2 minutes. Snapshot history is retained for 30 days.</span><button class="btn" id="scanReportsBtn" type="button" onclick="scanReportsNow()">Scan folder / Import reports</button></div></div><div class="tablewrap"><table><thead><tr><th>Report date</th><th>Source workbook</th><th>Pending rows (imported / source)</th><th>PO rows (imported / source)</th><th>NFA rows (imported / source)</th><th>Imported at</th></tr></thead><tbody id="historyRows"></tbody></table></div><div class="smallnote" style="margin-top:10px">Department is not a field in the supplied detailed report. Department-wise reporting requires an approved mapping against plant, Department or purchasing group.</div></section>
+<section class="panel supply-admin" id="settings">
+  <div class="admin-heading">
+    <div><div class="eyebrow">SUPER ADMINISTRATION · SUPPLY ONLY</div><h2>Supply Administration Centre</h2>
+    <p class="desc">Manage Supply PR creators and employee access centrally. Published changes apply to all dashboard users.</p></div>
+    <span class="admin-live-status">Central configuration</span>
+  </div>
+  <div class="admin-tabs" role="tablist" aria-label="Administration sections">
+    <button class="admin-tab active" data-admin-tab="creators" type="button">PR Creator Management</button>
+    <button class="admin-tab" data-admin-tab="users" type="button">Employee & Access</button>
+    <button class="admin-tab" data-admin-tab="masters" type="button">Locked Master Data</button>
+    <button class="admin-tab" data-admin-tab="audit" type="button">Change History</button>
+  </div>
+  <section class="admin-pane active" id="adminPaneCreators">
+    <div class="admin-section-head"><div><h3>Supply PR Creators</h3><p>Names are discovered automatically from qualifying Supply PRs. Super Admin controls the central Supply Creator Master; changes apply to all users.</p></div><button class="btn secondary" id="refreshCreatorDiscovery" type="button">Refresh discovery</button></div>
+    <div class="admin-user-form" style="grid-template-columns:minmax(240px,1fr) auto;max-width:760px;margin:14px 0"><input id="adminNewCreatorName" placeholder="Add PR Creator name manually" aria-label="New PR Creator name"><button class="btn" id="adminAddCreator" type="button">Add creator</button></div>
+    <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>PR Creator</th><th>Discovery</th><th>Status</th><th>Actions</th></tr></thead><tbody id="adminCreatorRows"><tr><td colspan="4">Loading creators…</td></tr></tbody></table></div>
+    <p class="admin-note">Use Exclude / Remove to remove PRs from active Supply reporting when this person is either the original PR Creator or the current workflow Task Owner. This applies across all workflow stages and users. Source history remains stored for audit. Use Reactivate to restore matching PRs to Supply reporting.</p>
+  </section>
+  <section class="admin-pane" id="adminPaneUsers">
+    <div class="admin-section-head"><div><h3>Employee & Access Management</h3><p>AD employee identity is used for login. Dashboard role and data scope are assigned here by Super Admin.</p></div></div>
+    <div class="admin-user-form admin-user-form-v2" id="adminUserForm">
+      
+      <div class="admin-field"><label for="adminEmployeeEmail">Employee email ID <span>*</span></label><input id="adminEmployeeEmail" type="email" placeholder="employee@jsw.in" aria-label="Employee email" autocomplete="off"></div>
+      <div class="admin-field"><label for="adminEmployeeName">Employee name</label><input id="adminEmployeeName" placeholder="Employee full name" aria-label="Employee name" autocomplete="off"></div>
+      <div class="admin-field admin-role-field"><span class="admin-field-label">Assign dashboard role <span>*</span></span>
+        <div class="admin-role-options" role="radiogroup" aria-label="Dashboard role">
+          <label class="admin-role-option"><input type="radio" name="adminUserRole" value="DEPARTMENT_USER" checked><span><b>USER DEPARTMENT</b><small>Access to the assigned department across configured plants</small></span></label>
+          <label class="admin-role-option"><input type="radio" name="adminUserRole" value="VIEWER"><span><b>ALL DEPARTMENT</b><small>Read-only access to all departments and configured plants</small></span></label>
+        </div>
+      </div>
+      <div class="admin-field" id="adminDepartmentField"><label for="adminUserDepartment">Department <span class="admin-required-dept">*</span></label><select id="adminUserDepartment" aria-label="Approved department"><option value="">Select approved department</option></select></div>
+      <div class="admin-form-actions"><button class="btn" id="adminSaveUser" type="button">Save employee access</button><button class="btn secondary" id="adminResetUserForm" type="button">Reset form</button></div>
+    </div>
+    <p class="admin-note">Company email ID is the sole employee identity. USER DEPARTMENT: access is restricted to the selected approved department across configured plants. ALL DEPARTMENT: read-only access to all departments across configured plants. The single SUPER ADMIN account is provisioned separately and cannot be added or reassigned here.</p>
+    <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Company Email ID</th><th>Name</th><th>Role</th><th>Department</th><th>Status</th><th>Action</th></tr></thead><tbody id="adminUserRows"><tr><td colspan="6">Loading employees…</td></tr></tbody></table></div>
+  </section>
+  <section class="admin-pane" id="adminPaneMasters">
+    <div class="admin-section-head"><div><h3>Approved Supply Master Data</h3><p>These values are controlled master data. They are displayed for review and cannot be edited from this screen.</p></div><span class="locked-label">LOCKED</span></div>
+    <h4>Plant codes</h4><div class="locked-plant-grid">
+      <div><b>Dolvi</b><span>1007 · 1020 · 1021 · 9041 · 9042</span></div>
+      <div><b>Anjar Gujarat</b><span>1029</span></div><div><b>Salav</b><span>1811</span></div>
+    </div>
+    <h4>Department / storage-location mapping</h4>
+    <div class="locked-callout"><b>Existing mapping retained temporarily</b><p>The currently configured mapping is read-only in this interim test build. It will be replaced when you provide the final approved mapping workbook. No mapping changes can be made here.</p></div>
+    <p class="admin-note">Supply identification is based on the approved plant scope and PR prefixes 160 / 084. Current workflow vertical (CPT, GBS or COMMERCIAL) does not change the PR's Supply classification.</p>
+  </section>
+  <section class="admin-pane" id="adminPaneAudit">
+    <div class="admin-section-head"><div><h3>Configuration Change History</h3><p>Records of Super Admin creator and employee-access changes.</p></div><button class="btn secondary" id="refreshAdminAudit" type="button">Refresh history</button></div>
+    <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Date / Time</th><th>Administrator</th><th>Action</th><th>Details</th></tr></thead><tbody id="adminAuditRows"><tr><td colspan="4">Loading history…</td></tr></tbody></table></div>
+  </section>
+</section></section>
+
+<div hidden aria-hidden="true" id="legacySettingsCompatibility">
+<input id="settingBusinesses"><input id="settingLocations"><input id="newSupplyPlant"><input id="newSupplyCreator">
+<div id="supplyPlantSettingsList"></div><div id="supplyCreatorSettingsList"></div><span id="settingsSaveStatus"></span>
+<button id="addSupplyCreator" type="button"></button><button id="addSupplyPlant" type="button"></button><button id="saveSupplyDefaults" type="button"></button><button id="settingsResetBtn" type="button"></button>
+<div id="plant1007MappingManager"><input id="plant1007NewDepartment"><input id="plant1007LocationSearch"><button id="plant1007CreateDepartment"></button><button id="plant1007AssignSelected"></button><button id="plant1007ClearSelected"></button><span id="plant1007MappingStatus"></span><span id="plant1007SelectionCount"></span><div id="plant1007MappingGroups"></div></div>
+</div>
+<section class="panel" id="about"><h3>About this Control Tower</h3><p>Procurement intelligence dashboard built from imported JSW Ariba / QlikSense PR-to-PO workbook snapshots.</p><p><b>Data basis:</b> snapshot-based reporting; not a live Ariba connection.</p><p><b>Official procurement verticals:</b> CPT, GBS and COMMERCIAL (internal code LB).</p><p><b>Movement logic:</b> compares PR status, workflow stages, sourcing ownership and PO conversion between selected report dates. Missing or inconsistent records are flagged for review.</p></section>
+</main>
+<div class="modal" id="modal"><div class="modalbox"><div class="modalhead"><div><div class="eyebrow" style="color:#65778b">PR DETAIL & SNAPSHOT HISTORY</div><h2 id="modalTitle">PR</h2></div><button class="close" onclick="closeModal()">Close ✕</button></div><div id="modalBody"></div></div></div>
+<div class="modal" id="unmappedPrModal"><div class="modalbox" style="width:min(1250px,calc(100vw - 274px))"><div class="modalhead"><div><div class="eyebrow" style="color:#65778b">DATA QUALITY · PENDING WORKLOAD</div><h2>NA / Unmapped Pending PRs</h2><div class="smallnote" id="unmappedPrMeta">Loading current pending PRs…</div></div><div style="display:flex;gap:8px;align-items:center"><button class="btn secondary" id="unmappedPrExportBtn" type="button" hidden>Export Excel</button><button class="close" onclick="closeUnmappedPrs()">Close ✕</button></div></div><div class="callout">Includes 1.A Verify PR Details and other latest active workflow stages without a configured task-wise SLA. Each PR is listed once, based on its latest active task.</div><div class="tablewrap"><table><thead><tr><th>PR Number</th><th>PR Creator</th><th>Workflow Task</th><th>Task Owner</th><th>Department</th><th>Plant</th><th>Task Start</th><th>TAT Days</th><th>PR Value</th></tr></thead><tbody id="unmappedPrRows"><tr><td colspan="9" class="empty">Loading…</td></tr></tbody></table></div></div></div><div class="modal" id="tatGuideModal"><div class="modalbox tat-guide-box"><div class="modalhead"><div><div class="eyebrow" style="color:#65778b">TAT POLICY & TASK-WISE COUNTS</div><h2 id="tatGuideTitle">TAT Guide</h2></div><button class="close" onclick="closeTatGuide()">Close ✕</button></div><div id="tatGuideSummary" class="callout">Loading task-wise TAT details…</div><div class="tablewrap"><table><thead><tr><th>Workflow task</th><th>Allowed TAT</th><th>Ongoing PRs</th><th>Out of TAT</th><th>Within TAT</th></tr></thead><tbody id="tatGuideRows"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody></table></div><p class="smallnote" style="margin-top:12px">Rule: a PR is Out of TAT when elapsed task days are greater than the allowed days; it is Within TAT when elapsed task days are less than or equal to the allowed days. Each PR is counted once against its latest active workflow task. Stages without an approved limit are shown as Not configured and excluded from this guide’s classified counts.</p></div></div>
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+<!-- Application scripts moved to js/dashboard.js -->
+
+
+<!-- Application scripts moved to js/dashboard.js -->
+
+
+
+<!-- Application scripts moved to js/dashboard.js -->
+
+
+<script src="/static/js/runtime.js?v=admincentre1"></script>
+<script src="/static/js/dashboard.js?v=quickloc1"></script>
+<script>
+/* Reporting period & data coverage is intentionally shown only on Dashboard and Database. */
+(function () {
+  function placeDatabaseCoverage() {
+    const dashboardCoverage = document.getElementById('coverageBanner');
+    const databasePanel = document.getElementById('data');
+    if (!dashboardCoverage || !databasePanel || document.getElementById('coverageBannerDatabase')) return;
+    const databaseCoverage = dashboardCoverage.cloneNode(true);
+    databaseCoverage.id = 'coverageBannerDatabase';
+    databaseCoverage.setAttribute('aria-label', 'Database reporting period and data coverage');
+    databaseCoverage.querySelectorAll('[id]').forEach((node) => node.removeAttribute('id'));
+    databaseCoverage.style.marginBottom = '16px';
+    databasePanel.insertBefore(databaseCoverage, databasePanel.firstChild);
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', placeDatabaseCoverage, { once: true });
+  } else {
+    placeDatabaseCoverage();
+  }
+})();
+</script>
+
+</body></html>
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+
+<!-- Application scripts moved to js/dashboard.js -->
+
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+
+<!-- Styles moved to css/dashboard.css -->
+
+
+
+<!-- Styles moved to css/dashboard.css -->
+

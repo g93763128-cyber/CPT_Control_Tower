@@ -1,0 +1,1411 @@
+{
+  "version": "jsw-supply-department-master-2026-12-12-v1",
+  "source_workbook": "JSW_Storage_Location_Department_Mapping.xlsx",
+  "scope": {
+    "pr_prefixes": [
+      "160",
+      "084"
+    ],
+    "plant_codes": [
+      "1007",
+      "1020",
+      "1021",
+      "9041",
+      "9042",
+      "1029",
+      "1811"
+    ]
+  },
+  "records": [
+    {
+      "location": "Anjar Gujrat",
+      "plant_code": "1029",
+      "storage_location_code": "1104",
+      "storage_location_name": "APCM-Oper_(Nex)",
+      "supply_pending_rows": 618,
+      "department": "Anjar Gujrat",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1216",
+      "storage_location_name": "REF STORE  BAY-1",
+      "supply_pending_rows": 114,
+      "department": "Refractory",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1241",
+      "storage_location_name": "CS-ARS",
+      "supply_pending_rows": 56,
+      "department": "ARS",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1242",
+      "storage_location_name": "CS-BF ELT",
+      "supply_pending_rows": 84,
+      "department": "BF 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1245",
+      "storage_location_name": "CS-BF MECH",
+      "supply_pending_rows": 488,
+      "department": "BF 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1246",
+      "storage_location_name": "CS-BF INST",
+      "supply_pending_rows": 133,
+      "department": "BF 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1247",
+      "storage_location_name": "CS-BF-OPR",
+      "supply_pending_rows": 31,
+      "department": "BF 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1248",
+      "storage_location_name": "CS-CAST-E&A",
+      "supply_pending_rows": 54,
+      "department": "CSP Caster",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1249",
+      "storage_location_name": "CS-CAST-MECH",
+      "supply_pending_rows": 115,
+      "department": "CSP Caster",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1250",
+      "storage_location_name": "CS-CAST-OPR",
+      "supply_pending_rows": 26,
+      "department": "CSP Caster",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1251",
+      "storage_location_name": "CS-CEMD",
+      "supply_pending_rows": 135,
+      "department": "Central Maintenance",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1252",
+      "storage_location_name": "CS-CRS",
+      "supply_pending_rows": 83,
+      "department": "CRS",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1253",
+      "storage_location_name": "CS-CMMD",
+      "supply_pending_rows": 55,
+      "department": "Central Maintenance",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1254",
+      "storage_location_name": "CS-CMD",
+      "supply_pending_rows": 32,
+      "department": "Central Maintenance",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1255",
+      "storage_location_name": "CS-CRAN MECH",
+      "supply_pending_rows": 48,
+      "department": "Crane Maintenance",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1256",
+      "storage_location_name": "CS-CTL",
+      "supply_pending_rows": 23,
+      "department": "CSP Mill",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1257",
+      "storage_location_name": "CS-FIRE SAFETY",
+      "supply_pending_rows": 18,
+      "department": "Fire & Safety",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1260",
+      "storage_location_name": "CS-LCP-E&A",
+      "supply_pending_rows": 98,
+      "department": "LCP 1-4",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1261",
+      "storage_location_name": "CS-LCP-MECH",
+      "supply_pending_rows": 131,
+      "department": "LCP 1-4",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1262",
+      "storage_location_name": "CS-LCP OPR",
+      "supply_pending_rows": 6,
+      "department": "LCP 1-4",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1263",
+      "storage_location_name": "CS-MILE&A",
+      "supply_pending_rows": 108,
+      "department": "CSP Mill",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1264",
+      "storage_location_name": "CS-MILMECH",
+      "supply_pending_rows": 188,
+      "department": "CSP Mill",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1265",
+      "storage_location_name": "CS-MILOPR",
+      "supply_pending_rows": 19,
+      "department": "CSP Mill",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1266",
+      "storage_location_name": "CS-MSEG",
+      "supply_pending_rows": 45,
+      "department": "CSP Mill",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1268",
+      "storage_location_name": "CS-OXE&A",
+      "supply_pending_rows": 157,
+      "department": "TPML",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1269",
+      "storage_location_name": "CS-MRSS",
+      "supply_pending_rows": 145,
+      "department": "Power Distribution",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1271",
+      "storage_location_name": "CS-RMHS-E&A",
+      "supply_pending_rows": 140,
+      "department": "RMHS",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1272",
+      "storage_location_name": "CS-RMHS-MECH",
+      "supply_pending_rows": 123,
+      "department": "RMHS",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1273",
+      "storage_location_name": "CS-RMHS-OPR",
+      "supply_pending_rows": 1,
+      "department": "RMHS",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1274",
+      "storage_location_name": "CS-SINT-MECH",
+      "supply_pending_rows": 50,
+      "department": "Sinter Plant 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1275",
+      "storage_location_name": "CS-SINT-E&A",
+      "supply_pending_rows": 58,
+      "department": "Sinter Plant 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1276",
+      "storage_location_name": "CS-SINT-OPR",
+      "supply_pending_rows": 8,
+      "department": "Sinter Plant 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1277",
+      "storage_location_name": "CS-SIP-E&A",
+      "supply_pending_rows": 42,
+      "department": "SIP",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1278",
+      "storage_location_name": "CS-SIP-INST",
+      "supply_pending_rows": 100,
+      "department": "SIP",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1279",
+      "storage_location_name": "CS-SIP-MECH",
+      "supply_pending_rows": 57,
+      "department": "SIP",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1280",
+      "storage_location_name": "CS-SIP-OPR",
+      "supply_pending_rows": 23,
+      "department": "SIP",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1281",
+      "storage_location_name": "CS-SMS-E&A",
+      "supply_pending_rows": 1,
+      "department": "SMS 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1282",
+      "storage_location_name": "CS-SMS-MECH",
+      "supply_pending_rows": 156,
+      "department": "SMS 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1283",
+      "storage_location_name": "CS-SMS-OPR",
+      "supply_pending_rows": 39,
+      "department": "SMS 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1284",
+      "storage_location_name": "CS-HSM-INST",
+      "supply_pending_rows": 199,
+      "department": "CSP Mill",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1285",
+      "storage_location_name": "CS-LF-MECH",
+      "supply_pending_rows": 2,
+      "department": "SMS 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1291",
+      "storage_location_name": "CS-ROLL-SHOP",
+      "supply_pending_rows": 42,
+      "department": "CSM Mill",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1292",
+      "storage_location_name": "CS-UTILITY",
+      "supply_pending_rows": 99,
+      "department": "Central Utility",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1293",
+      "storage_location_name": "CS-PP MECH",
+      "supply_pending_rows": 131,
+      "department": "Pellet Plant 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1294",
+      "storage_location_name": "CS-PP E&A",
+      "supply_pending_rows": 97,
+      "department": "Pellet Plant 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1295",
+      "storage_location_name": "CS-IT",
+      "supply_pending_rows": 10,
+      "department": "IT",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1297",
+      "storage_location_name": "CS-SECURITY",
+      "supply_pending_rows": 4,
+      "department": "Security",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1298",
+      "storage_location_name": "CENTRALIZED E&A",
+      "supply_pending_rows": 118,
+      "department": "Central Maintenance",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1320",
+      "storage_location_name": "CS_TLRS",
+      "supply_pending_rows": 32,
+      "department": "Central Maintenance",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1321",
+      "storage_location_name": "CS_DRAWING",
+      "supply_pending_rows": 14,
+      "department": "Re-Engineering",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1322",
+      "storage_location_name": "ENVRNMENT LAB",
+      "supply_pending_rows": 17,
+      "department": "LAB",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1323",
+      "storage_location_name": "CS_CMEA",
+      "supply_pending_rows": 14,
+      "department": "Crane Maintenance",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1325",
+      "storage_location_name": "CS_GS&HRD",
+      "supply_pending_rows": 44,
+      "department": "Admin",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1328",
+      "storage_location_name": "CS-HORTICULTURE",
+      "supply_pending_rows": 1,
+      "department": "Horticulture",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1329",
+      "storage_location_name": "CS_TUNNEL FURN",
+      "supply_pending_rows": 28,
+      "department": "CSP Mill",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1331",
+      "storage_location_name": "CS-BF LAB",
+      "supply_pending_rows": 98,
+      "department": "LAB",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1333",
+      "storage_location_name": "CS-RAILYARD",
+      "supply_pending_rows": 38,
+      "department": "Rail Yard",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1338",
+      "storage_location_name": "CS-MILL LAB",
+      "supply_pending_rows": 100,
+      "department": "LAB",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1339",
+      "storage_location_name": "CS-Energy Mgmnt",
+      "supply_pending_rows": 99,
+      "department": "EMD",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1341",
+      "storage_location_name": "CS-SP2-MECHMAINT",
+      "supply_pending_rows": 56,
+      "department": "Sinter Plant 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1342",
+      "storage_location_name": "CS-SP2-OPERATION",
+      "supply_pending_rows": 13,
+      "department": "Sinter Plant 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1343",
+      "storage_location_name": "CS-SP2-ELEC&AUTM",
+      "supply_pending_rows": 89,
+      "department": "Sinter Plant 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1344",
+      "storage_location_name": "CS-STORES DEPT",
+      "supply_pending_rows": 25,
+      "department": "Store",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1354",
+      "storage_location_name": "CS-SMS2-CAST-MSS",
+      "supply_pending_rows": 84,
+      "department": "SMS 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1356",
+      "storage_location_name": "CS-HSM2_OPER",
+      "supply_pending_rows": 57,
+      "department": "HSM 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1357",
+      "storage_location_name": "CS-HSM2_ELEC",
+      "supply_pending_rows": 152,
+      "department": "HSM 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1358",
+      "storage_location_name": "CS-HSM2_MECH",
+      "supply_pending_rows": 233,
+      "department": "HSM 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1359",
+      "storage_location_name": "CS-BF2-OPERATION",
+      "supply_pending_rows": 40,
+      "department": "BF 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1360",
+      "storage_location_name": "CS-BF2-MECHANICL",
+      "supply_pending_rows": 274,
+      "department": "BF 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1361",
+      "storage_location_name": "CS-BF2-ELECTRICL",
+      "supply_pending_rows": 266,
+      "department": "BF 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1362",
+      "storage_location_name": "CS-PELLET2_E&A",
+      "supply_pending_rows": 173,
+      "department": "Pellet Plant 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1363",
+      "storage_location_name": "CS-CRANE MECH-P2",
+      "supply_pending_rows": 50,
+      "department": "Crane Maintenance",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1364",
+      "storage_location_name": "CS-UTILTY ELE-P2",
+      "supply_pending_rows": 13,
+      "department": "Central Utility",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1365",
+      "storage_location_name": "CS-SMS2-E&A",
+      "supply_pending_rows": 119,
+      "department": "SMS 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1366",
+      "storage_location_name": "CS-SMS2-MECH",
+      "supply_pending_rows": 175,
+      "department": "SMS 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1367",
+      "storage_location_name": "CS-SMS2-OPR",
+      "supply_pending_rows": 47,
+      "department": "SMS 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1368",
+      "storage_location_name": "CS-CRANE ELEC-P2",
+      "supply_pending_rows": 107,
+      "department": "Crane Maintenance",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1369",
+      "storage_location_name": "CS-PELLET2_MECH",
+      "supply_pending_rows": 231,
+      "department": "Pellet Plant 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1370",
+      "storage_location_name": "CS-PELLET2_OPRN",
+      "supply_pending_rows": 25,
+      "department": "Pellet Plant 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1371",
+      "storage_location_name": "CS-COKE2_ELECT",
+      "supply_pending_rows": 274,
+      "department": "Coke Oven 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1372",
+      "storage_location_name": "CS-COKE2_MECH",
+      "supply_pending_rows": 244,
+      "department": "Coke Oven 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1373",
+      "storage_location_name": "CS-COKE2_OPRN",
+      "supply_pending_rows": 12,
+      "department": "Coke Oven 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1374",
+      "storage_location_name": "CS-LCP567_E&A",
+      "supply_pending_rows": 59,
+      "department": "LCP 567",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1375",
+      "storage_location_name": "CS-LCP567_MECH",
+      "supply_pending_rows": 72,
+      "department": "LCP 567",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1376",
+      "storage_location_name": "CS-LCP567_OPRN",
+      "supply_pending_rows": 10,
+      "department": "LCP 567",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1379",
+      "storage_location_name": "CS-UTILITY PH2",
+      "supply_pending_rows": 41,
+      "department": "Central Utility",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1388",
+      "storage_location_name": "CS-COKE2_LAB",
+      "supply_pending_rows": 62,
+      "department": "LAB",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1389",
+      "storage_location_name": "CS-CDQ-1 Elect",
+      "supply_pending_rows": 21,
+      "department": "Coke Oven 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1441",
+      "storage_location_name": "CS-BRM-OPERATION",
+      "supply_pending_rows": 53,
+      "department": "Bar Mill",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1442",
+      "storage_location_name": "CS-BRM-ELEC&INST",
+      "supply_pending_rows": 79,
+      "department": "Bar Mill",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1443",
+      "storage_location_name": "CS-BRM-MECHMAINT",
+      "supply_pending_rows": 97,
+      "department": "Bar Mill",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1445",
+      "storage_location_name": "CS-BRM-ROLL SHOP",
+      "supply_pending_rows": 32,
+      "department": "Bar Mill",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1447",
+      "storage_location_name": "CS-BC-OPERATION",
+      "supply_pending_rows": 13,
+      "department": "Billet Caster",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1448",
+      "storage_location_name": "CS-BC-ELEC&INST",
+      "supply_pending_rows": 8,
+      "department": "Billet Caster",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "1449",
+      "storage_location_name": "CS-BC-MECHMAINT",
+      "supply_pending_rows": 85,
+      "department": "Billet Caster",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "2508",
+      "storage_location_name": "COKE ELECTIRCAL-",
+      "supply_pending_rows": 30,
+      "department": "Coke Oven 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "2531",
+      "storage_location_name": "PELLET OPERATION",
+      "supply_pending_rows": 5,
+      "department": "Pellet Plant 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "2584",
+      "storage_location_name": "COKE OPERATION",
+      "supply_pending_rows": 3,
+      "department": "Coke Oven 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "2586",
+      "storage_location_name": "PELLET-P1  MECHN",
+      "supply_pending_rows": 15,
+      "department": "Pellet Plant 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "2597",
+      "storage_location_name": "COKE-CK1 MECHANI",
+      "supply_pending_rows": 21,
+      "department": "Coke Oven 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "2598",
+      "storage_location_name": "COKE ELECTIRCAL-",
+      "supply_pending_rows": 1,
+      "department": "Coke Oven 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "2613",
+      "storage_location_name": "COKE-CK1 MECHANI",
+      "supply_pending_rows": 73,
+      "department": "Coke Oven 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "2615",
+      "storage_location_name": "PELLET ELECTRICL",
+      "supply_pending_rows": 82,
+      "department": "Pellet Plant 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "2617",
+      "storage_location_name": "COKE OPERATION",
+      "supply_pending_rows": 2,
+      "department": "Coke Oven 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "2619",
+      "storage_location_name": "PELLET-P1  MECHN",
+      "supply_pending_rows": 13,
+      "department": "Pellet Plant 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "2931",
+      "storage_location_name": "LAB",
+      "supply_pending_rows": 1,
+      "department": "LAB",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "3481",
+      "storage_location_name": "SUBSTR-HSM2-ELEC",
+      "supply_pending_rows": 1,
+      "department": "HSM 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "3520",
+      "storage_location_name": "SUB-HORTI",
+      "supply_pending_rows": 13,
+      "department": "Horticulture",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "3539",
+      "storage_location_name": "SUB-BF ELT &INST",
+      "supply_pending_rows": 1,
+      "department": "BF 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "3580",
+      "storage_location_name": "SUB-SMS-E&A",
+      "supply_pending_rows": 1,
+      "department": "SMS 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "3597",
+      "storage_location_name": "SUB_PELLET2_OPRN",
+      "supply_pending_rows": 29,
+      "department": "Pellet Plant 2",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1007",
+      "storage_location_code": "3612",
+      "storage_location_name": "Conveyor Maint",
+      "supply_pending_rows": 3,
+      "department": "Conveyor Maintenance",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1020",
+      "storage_location_code": "1325",
+      "storage_location_name": "CS_GS&HRD",
+      "supply_pending_rows": 1,
+      "department": "Admin",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1020",
+      "storage_location_code": "2586",
+      "storage_location_name": "PELLET MECHNICAL",
+      "supply_pending_rows": 101,
+      "department": "Pellet Plant 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1020",
+      "storage_location_code": "2587",
+      "storage_location_name": "PELLET ELECTRICL",
+      "supply_pending_rows": 58,
+      "department": "Pellet Plant 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1020",
+      "storage_location_code": "2588",
+      "storage_location_name": "PELLET OPERATION",
+      "supply_pending_rows": 13,
+      "department": "Pellet Plant 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1020",
+      "storage_location_code": "2589",
+      "storage_location_name": "RMHS MECHANICAL",
+      "supply_pending_rows": 3,
+      "department": "RMHS",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1020",
+      "storage_location_code": "2593",
+      "storage_location_name": "RMHS ELECTRICAL",
+      "supply_pending_rows": 15,
+      "department": "RMHS",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1020",
+      "storage_location_code": "2597",
+      "storage_location_name": "COKE MECHANICAL",
+      "supply_pending_rows": 1,
+      "department": "Coke Oven 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1020",
+      "storage_location_code": "2609",
+      "storage_location_name": "LAB",
+      "supply_pending_rows": 13,
+      "department": "LAB",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1020",
+      "storage_location_code": "RMH5",
+      "storage_location_name": "RMHS -PELL YARD",
+      "supply_pending_rows": 1,
+      "department": "RMHS",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1021",
+      "storage_location_code": "1216",
+      "storage_location_name": "REF STORE  BAY-1",
+      "supply_pending_rows": 16,
+      "department": "Refractory",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1021",
+      "storage_location_code": "1325",
+      "storage_location_name": "CS_GS&HRD",
+      "supply_pending_rows": 1,
+      "department": "Admin",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1021",
+      "storage_location_code": "2584",
+      "storage_location_name": "COKE OPERATION",
+      "supply_pending_rows": 11,
+      "department": "Coke Oven 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1021",
+      "storage_location_code": "2597",
+      "storage_location_name": "COKE MECHANICAL",
+      "supply_pending_rows": 46,
+      "department": "Coke Oven 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1021",
+      "storage_location_code": "2598",
+      "storage_location_name": "COKE ELECTIRCAL",
+      "supply_pending_rows": 27,
+      "department": "Coke Oven 1",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "1021",
+      "storage_location_code": "2609",
+      "storage_location_name": "LAB",
+      "supply_pending_rows": 21,
+      "department": "LAB",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "9041",
+      "storage_location_code": "1268",
+      "storage_location_name": "CS-OXE&A",
+      "supply_pending_rows": 38,
+      "department": "TPML",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "9041",
+      "storage_location_code": "1348",
+      "storage_location_name": "CS-MPPG-CIC-TPML",
+      "supply_pending_rows": 5,
+      "department": "TPML",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Dolvi",
+      "plant_code": "9042",
+      "storage_location_code": "1268",
+      "storage_location_name": "CS-OXE&A",
+      "supply_pending_rows": 30,
+      "department": "TPML",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Salav",
+      "plant_code": "1811",
+      "storage_location_code": "1442",
+      "storage_location_name": "SL-CIVIL",
+      "supply_pending_rows": 42,
+      "department": "Salav",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Salav",
+      "plant_code": "1811",
+      "storage_location_code": "1443",
+      "storage_location_name": "SL-ELECTRICAL",
+      "supply_pending_rows": 33,
+      "department": "Salav",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Salav",
+      "plant_code": "1811",
+      "storage_location_code": "1444",
+      "storage_location_name": "SL-INSTRUMENTATI",
+      "supply_pending_rows": 18,
+      "department": "Salav",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Salav",
+      "plant_code": "1811",
+      "storage_location_code": "1445",
+      "storage_location_name": "SL-FIRE & SAFTY",
+      "supply_pending_rows": 7,
+      "department": "Salav",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Salav",
+      "plant_code": "1811",
+      "storage_location_code": "1448",
+      "storage_location_name": "SL-IR,ADMIN,T O",
+      "supply_pending_rows": 7,
+      "department": "Salav",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Salav",
+      "plant_code": "1811",
+      "storage_location_code": "1450",
+      "storage_location_name": "SL-MECHANICAL",
+      "supply_pending_rows": 100,
+      "department": "Salav",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Salav",
+      "plant_code": "1811",
+      "storage_location_code": "1451",
+      "storage_location_name": "SL-PROD OPRN",
+      "supply_pending_rows": 18,
+      "department": "Salav",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Salav",
+      "plant_code": "1811",
+      "storage_location_code": "1453",
+      "storage_location_name": "SL-QA & EC",
+      "supply_pending_rows": 4,
+      "department": "Salav",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    },
+    {
+      "location": "Salav",
+      "plant_code": "1811",
+      "storage_location_code": "1456",
+      "storage_location_name": "SL-JETTY-MECH",
+      "supply_pending_rows": 5,
+      "department": "Salav",
+      "mapping_status": "CONFIRMED",
+      "reviewer_comments": "Confirmed"
+    }
+  ]
+}

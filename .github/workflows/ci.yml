@@ -1,0 +1,25 @@
+name: JSW Control Tower CI
+on:
+  push:
+  pull_request:
+jobs:
+  validate:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install dependencies
+        run: pip install -r requirements.txt pytest
+      - name: Python compile
+        run: python -m compileall -q app run_dashboard.py run_server.py
+      - name: Unit tests
+        run: pytest -q
+      - name: JavaScript syntax
+        run: |
+          node --check app/static/js/runtime.js
+          node --check app/static/js/dashboard.js
