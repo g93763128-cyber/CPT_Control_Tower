@@ -313,13 +313,22 @@ def _connection_string():
     server = os.getenv("JSW_SQLSERVER_HOST", "").strip()
     database = os.getenv("JSW_SQLSERVER_DATABASE", "").strip()
     driver = os.getenv("JSW_SQLSERVER_DRIVER", "ODBC Driver 18 for SQL Server").strip()
+    port = os.getenv("JSW_SQLSERVER_PORT", "1433").strip()
     auth = os.getenv("JSW_SQLSERVER_AUTH", "windows").strip().lower()
     if not server or not database:
         raise DatabaseConfigurationError(
             "SQL Server is selected but JSW_SQLSERVER_HOST and JSW_SQLSERVER_DATABASE are blank. "
             "Ask IT to configure the server-side .env file."
         )
-    parts = [f"DRIVER={_odbc_value(driver)}", f"SERVER={_odbc_value(server)}", f"DATABASE={_odbc_value(database)}", "TrustServerCertificate=" + os.getenv("JSW_SQLSERVER_TRUST_CERT", "no")]
+    try:
+        port_number = int(port)
+    except (TypeError, ValueError) as exc:
+        raise DatabaseConfigurationError("JSW_SQLSERVER_PORT must be an integer between 1 and 65535.") from exc
+    if not 1 <= port_number <= 65535:
+        raise DatabaseConfigurationError("JSW_SQLSERVER_PORT must be an integer between 1 and 65535.")
+    # ODBC SQL Server uses host,port syntax (comma, not colon).
+    server_endpoint = f"{server},{port_number}"
+    parts = [f"DRIVER={_odbc_value(driver)}", f"SERVER={_odbc_value(server_endpoint)}", f"DATABASE={_odbc_value(database)}", "TrustServerCertificate=" + os.getenv("JSW_SQLSERVER_TRUST_CERT", "no")]
     if auth == "windows":
         parts.append("Trusted_Connection=yes")
     elif auth == "sql":

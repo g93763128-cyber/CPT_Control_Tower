@@ -20,3 +20,8 @@ Do not commit `.env`, credentials, certificates, employee data, Ariba reports, e
 ## Tests
 
 Run `python -m pytest -q`. Tests use a test-only SQLite adapter; this does not replace integration testing against the target SQL Server.
+
+
+### SQL Server connection settings
+
+Set `JSW_SQLSERVER_HOST`, `JSW_SQLSERVER_PORT`, `JSW_SQLSERVER_DATABASE`, and `JSW_SQLSERVER_AUTH` in the private server-side `.env`. For SQL authentication, also set `JSW_SQLSERVER_USERNAME` and `JSW_SQLSERVER_PASSWORD`. Never commit `.env` to source control.
