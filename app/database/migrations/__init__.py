@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import inspect
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -35,6 +36,35 @@ MIGRATIONS = (
     _migration(1, "baseline_existing_control_tower_schema", "app.database.migrations.versions.v0001_baseline"),
 )
 CURRENT_SCHEMA_VERSION = max((migration.version for migration in MIGRATIONS), default=0)
+
+# Migration 1 is a compatibility bridge that calls the old schema initializer.
+# Keep its implementation frozen without changing v0001's registered checksum
+# (which may already be recorded in deployed databases).
+_BASELINE_IMPLEMENTATION_NAMES = (
+    "_create_database_schema",
+    "ensure_app_meta",
+    "ensure_settings",
+    "load_department_mapping",
+    "_ensure_supply_admin_tables",
+    "_ensure_auth_sessions",
+)
+_BASELINE_IMPLEMENTATION_SHA256 = "a1761c5f7f70edd31250a438dedc53dc459fe3a0fa5b0c042e1ed1c2f2c597bc"
+
+
+def verify_baseline_implementation() -> None:
+    """Detect edits to the schema code delegated to by migration 1."""
+    from app import legacy
+    material = "\n".join(
+        inspect.getsource(getattr(legacy, name))
+        for name in _BASELINE_IMPLEMENTATION_NAMES
+    )
+    actual = hashlib.sha256(material.encode("utf-8")).hexdigest()
+    if actual != _BASELINE_IMPLEMENTATION_SHA256:
+        raise RuntimeError(
+            "The v0001 baseline schema implementation was modified. "
+            "Restore its frozen schema helpers and put future schema changes "
+            "in a new migration."
+        )
 
 
 @contextmanager
@@ -99,6 +129,7 @@ def applied_migrations() -> dict[int, dict]:
 
 def run_migrations() -> dict:
     """Apply pending migrations in order; fail on gaps or changed history."""
+    verify_baseline_implementation()
     with _migration_lock():
         ensure_migration_ledger()
         applied = applied_migrations()

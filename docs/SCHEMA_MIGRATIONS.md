@@ -20,7 +20,7 @@ The runner obtains a transaction-owned SQL Server application lock before checki
 4. Add regression tests for the new schema behavior and update `docs/SQL_SERVER_SCHEMA_REFERENCE.md`.
 5. Validate in a non-production SQL Server database, back up production, then run the migration during an approved deployment window.
 
-Never modify a migration that has already been applied. The runner checks SHA-256 checksums and stops if applied history was edited or the database contains a version unknown to the release. Migrations are forward-only; a rollback must be a separately reviewed new migration or a tested database restore.
+Never modify a migration that has already been applied. The runner checks SHA-256 checksums of registered migration modules and stops if applied history was edited or the database contains a version unknown to the release. Migration upgrade logic should live in its immutable migration module. The v0001 baseline is a compatibility bridge to the legacy schema initializer; a separate source fingerprint guards its initializer and schema helpers without changing v0001's recorded checksum. Put all later schema work in new migration modules. Migrations are forward-only; a rollback must be a separately reviewed new migration or a tested database restore.
 
 ## Version visibility
 

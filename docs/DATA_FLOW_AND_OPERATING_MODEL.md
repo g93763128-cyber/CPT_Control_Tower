@@ -9,7 +9,7 @@
 ```mermaid
 flowchart TD
     DBA[JSW DBA / IT] --> DB[(CPTControlTower SQL Server)]
-    INIT[One-time schema initializer] --> DB
+    INIT[Versioned schema migration runner] --> DB
     ADMIN[Authorised administrator laptop] -->|explicit file paths| CLI[Separately maintained local importer]
     CLI -->|validate + transactional publish| DB
     BROWSER[Authorised users' browsers] --> WEB[Dashboard web application]
@@ -22,7 +22,7 @@ flowchart TD
 ## Fresh install sequence
 
 1. Create database and SQL identities in SQL Server.
-2. Run schema initializer: all application tables are created and approved reference/configuration data is seeded.
+2. Run `migrate_database.py`: pending schema migrations are applied and approved reference/configuration data is seeded.
 3. Ariba report tables remain empty.
 4. Provision Super Admin role against an existing JSW AD email.
 5. Start dashboard. It displays an empty-data state until the first report is published.

@@ -27,3 +27,5 @@ jobs:
         run: |
           node --check app/static/js/runtime.js
           node --check app/static/js/dashboard.js
+          node --check app/static/js/coverage.js
+          node --check app/static/js/login.js

@@ -3017,14 +3017,14 @@ def verify_database_schema():
 
 @app.on_event('startup')
 def startup_database_schema():
-    # The IT initializer creates schema. Web startup verifies it without DDL.
+    # The IT migration runner creates schema. Web startup verifies it without DDL.
     if (os.getenv('JSW_ENVIRONMENT', 'local').strip().lower() == 'production' and
             os.getenv('JSW_COOKIE_SECURE', '1').strip().lower() not in {'1', 'true', 'yes', 'on'}):
         raise RuntimeError('Production startup requires JSW_COOKIE_SECURE=1.')
     try:
         verify_database_schema()
     except Exception as exc:
-        raise RuntimeError('SQL schema is missing or incomplete. Run initialize_sql_schema.py using the configured .env connection first.') from exc
+        raise RuntimeError('SQL schema is missing, incomplete, or at the wrong version. Run migrate_database.py using the configured .env connection first.') from exc
 
 @app.get('/api/config-status')
 def config_status():

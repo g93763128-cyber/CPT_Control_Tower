@@ -112,7 +112,7 @@ The authoritative schema is created and upgraded by `migrate_database.py` using 
 
 ## Indexes and constraints
 
-The initializer creates indexes for:
+The baseline schema migration creates indexes for:
 
 - Pending rows by `(snapshot_id, pr_number)`, `pr_number`, `(pr_number, snapshot_id)`, `(snapshot_id, task_owner)`, `(snapshot_id, storage_location)`, `(snapshot_id, plant)`, `(snapshot_id, pr_creator_name)`, and `(snapshot_id, step_name)`.
 - PO rows by `(snapshot_id, pr_number)`, `pr_number`, `(pr_number, snapshot_id)`, and `(snapshot_id, pr_creator_name)`.
