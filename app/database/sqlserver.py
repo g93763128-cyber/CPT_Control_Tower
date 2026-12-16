@@ -20,10 +20,36 @@ class DatabaseError(RuntimeError):
     pass
 
 
+class UniqueConstraintError(DatabaseError):
+    """A write conflicted with a SQL Server unique key or index."""
+    pass
+
+
+_DISTINCT_AGGREGATE_SEPARATOR = "\x1f"
+
+
+def _normalize_aggregate_value(value):
+    """Restore DISTINCT GROUP_CONCAT values returned with a private separator.
+
+    SQL Server STRING_AGG has no DISTINCT modifier. The translator uses an
+    uncommon control-character separator for DISTINCT aggregates; deduplicate
+    the returned tokens in Python while preserving first-seen order.
+    """
+    if not isinstance(value, str) or _DISTINCT_AGGREGATE_SEPARATOR not in value:
+        return value
+    seen = set()
+    unique = []
+    for item in value.split(_DISTINCT_AGGREGATE_SEPARATOR):
+        if item not in seen:
+            seen.add(item)
+            unique.append(item)
+    return ",".join(unique)
+
+
 class Row(Mapping):
     def __init__(self, names, values):
         self._names = tuple(names)
-        self._values = tuple(values)
+        self._values = tuple(_normalize_aggregate_value(v) for v in values)
         self._index = {str(n).lower(): i for i, n in enumerate(self._names)}
 
     def __getitem__(self, key):
@@ -108,19 +134,36 @@ class SQLServerConnection:
             if depth:
                 raise DatabaseError("Unbalanced GROUP_CONCAT expression during SQL Server conversion.")
             expression = sql[open_pos + 1:i - 1].strip()
+            is_distinct = bool(re.match(r"^DISTINCT\s+", expression, flags=re.I))
             expression = re.sub(r"^DISTINCT\s+", "", expression, flags=re.I)
-            replacement = "STRING_AGG(CONVERT(NVARCHAR(MAX), " + expression + "), ',')"
+            # SQL Server does not support STRING_AGG(DISTINCT ...). Use a
+            # private separator for DISTINCT aggregates and deduplicate the
+            # returned tokens in Row, preserving the application's comma format.
+            separator = "NCHAR(31)" if is_distinct else "','"
+            replacement = "STRING_AGG(CONVERT(NVARCHAR(MAX), " + expression + "), " + separator + ")"
             sql = sql[:match.start()] + replacement + sql[i:]
             pos = match.start() + len(replacement)
 
     def _translate(self, sql, params=()):
         q = sql.strip()
         q = re.sub(r"^BEGIN\s+IMMEDIATE$", "BEGIN TRANSACTION", q, flags=re.I)
+        # Translate the two bounded SQLite temp-table patterns used for large
+        # PR lookups into connection-local SQL Server #temp tables. Names are
+        # allowlisted so user input can never become an identifier here.
+        q = re.sub(
+            r"CREATE TEMP TABLE IF NOT EXISTS\s+(requested_pr_numbers|creator_lookup_prs)",
+            lambda m: f"IF OBJECT_ID(N'tempdb..#{m.group(1)}', N'U') IS NULL CREATE TABLE #{m.group(1)}",
+            q,
+            flags=re.I,
+        )
+        q = re.sub(r"(?<!#)\b(requested_pr_numbers|creator_lookup_prs)\b", r"#\1", q, flags=re.I)
         # SQLite DDL conveniences -> SQL Server DDL.
         q = re.sub(r"CREATE TABLE IF NOT EXISTS\s+(\w+)",
                    lambda m: f"IF OBJECT_ID(N'{m.group(1)}', N'U') IS NULL CREATE TABLE {m.group(1)}", q, flags=re.I)
         q = re.sub(r"CREATE INDEX IF NOT EXISTS\s+(\w+)",
                    lambda m: f"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'{m.group(1)}') CREATE INDEX {m.group(1)}", q, flags=re.I)
+        q = re.sub(r"CREATE UNIQUE INDEX IF NOT EXISTS\s+(\w+)",
+                   lambda m: f"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'{m.group(1)}') CREATE UNIQUE INDEX {m.group(1)}", q, flags=re.I)
         q = re.sub(r"INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT", "BIGINT IDENTITY(1,1) PRIMARY KEY", q, flags=re.I)
         q = re.sub(r"INTEGER\s+PRIMARY\s+KEY", "BIGINT IDENTITY(1,1) PRIMARY KEY", q, flags=re.I)
         q = re.sub(r"TEXT\s+PRIMARY\s+KEY\s+COLLATE\s+NOCASE", "NVARCHAR(450) COLLATE Latin1_General_100_CI_AS PRIMARY KEY", q, flags=re.I)
@@ -250,6 +293,8 @@ class SQLServerConnection:
                     def fetchmany(self, size=1): return []
                     def __iter__(self): return iter(())
                 return Cursor(self.raw, EmptyCursor())
+            if _is_duplicate_key_error(exc):
+                raise UniqueConstraintError("A database uniqueness constraint was violated.") from exc
             raise DatabaseError(str(exc)) from exc
 
     def executemany(self, sql, seq):
@@ -328,7 +373,13 @@ def _connection_string():
         raise DatabaseConfigurationError("JSW_SQLSERVER_PORT must be an integer between 1 and 65535.")
     # ODBC SQL Server uses host,port syntax (comma, not colon).
     server_endpoint = f"{server},{port_number}"
-    parts = [f"DRIVER={_odbc_value(driver)}", f"SERVER={_odbc_value(server_endpoint)}", f"DATABASE={_odbc_value(database)}", "TrustServerCertificate=" + os.getenv("JSW_SQLSERVER_TRUST_CERT", "no")]
+    encrypt = os.getenv("JSW_SQLSERVER_ENCRYPT", "yes").strip().lower()
+    trust_cert = os.getenv("JSW_SQLSERVER_TRUST_CERT", "no").strip().lower()
+    if encrypt != "yes":
+        raise DatabaseConfigurationError("SQL Server connections must use encryption (JSW_SQLSERVER_ENCRYPT=yes).")
+    if trust_cert != "no":
+        raise DatabaseConfigurationError("SQL Server certificate validation must remain enabled (JSW_SQLSERVER_TRUST_CERT=no).")
+    parts = [f"DRIVER={_odbc_value(driver)}", f"SERVER={_odbc_value(server_endpoint)}", f"DATABASE={_odbc_value(database)}", "TrustServerCertificate=no"]
     if auth == "windows":
         parts.append("Trusted_Connection=yes")
     elif auth == "sql":
@@ -338,7 +389,7 @@ def _connection_string():
         parts.extend([f"UID={_odbc_value(uid)}", f"PWD={_odbc_value(pwd)}"])
     else:
         raise DatabaseConfigurationError("JSW_SQLSERVER_AUTH must be 'windows' or 'sql'.")
-    parts.append("Encrypt=" + os.getenv("JSW_SQLSERVER_ENCRYPT", "yes"))
+    parts.append("Encrypt=yes")
     return ";".join(parts) + ";"
 
 

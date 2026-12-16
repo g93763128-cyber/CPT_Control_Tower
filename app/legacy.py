@@ -4,8 +4,9 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from datetime import date, timedelta
 from collections import Counter
-import os, csv, io, re, json, zipfile, hashlib, datetime, threading, sys, secrets, contextvars, time, logging
+import os, csv, io, re, json, zipfile, hashlib, datetime, threading, sys, secrets, contextvars, time, logging, tempfile
 from contextlib import contextmanager
+from starlette.concurrency import run_in_threadpool
 
 # Load LDAP authentication once at application startup. Keep import failures
 # separate from authentication failures so the login handler cannot crash with
@@ -30,23 +31,18 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
 from openpyxl.formatting.rule import CellIsRule
 from app.services.department_master import ensure_department_master, lookup_department, MASTER_VERSION as DEPARTMENT_MASTER_VERSION
+from app.auth.permissions import normalize_role
 
 # Resolve bundled read-only application assets separately from per-user writable data.
 if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
     BASE=Path(sys._MEIPASS)
 else:
     BASE=Path(__file__).resolve().parents[1]
-# SQL Server stores all application data; Ariba workbooks are read from the configured intake folder.
+# Test-only local SQLite adapter path; production connections use SQL Server.
 DATA_DIR=Path(os.environ.get('JSW_DATA_DIR', str(BASE/'PO_Database'))).expanduser().resolve()
-DATA_DIR.mkdir(parents=True,exist_ok=True)
-ARIBA_SOURCE_DIR=Path(os.environ.get('JSW_ARIBA_SOURCE_DIR') or str(DATA_DIR)).expanduser().resolve()
-ARIBA_SOURCE_DIR.mkdir(parents=True,exist_ok=True)
-# Retained only as a legacy local-path identifier for file exclusion/status UI.
-# Production database operations use the centrally configured SQL Server backend.
-DB=DATA_DIR/'_test_only.sqlite'  # referenced only by tests.sqlite_backend
-
-app=FastAPI(title='JSW PR-to-PO Control Tower',version='1.0.0')
-BUILD_ID='JSW-PRPO-DEPARTMENT-ISOLATION-NA-EXPORT-14DEC2026'
+DB=DATA_DIR/'_test_only.sqlite'
+app=FastAPI(title='JSW PR-to-PO Control Tower',version='1.0.0',docs_url=None,redoc_url=None,openapi_url=None)
+BUILD_ID='JSW-PRPO-SEPARATE-IMPORTER-ROLE-NAMES-16DEC2026'
 
 # -------------------- Authentication / server-side session boundary --------------------
 # LDAP-only authentication. Application roles are assigned separately after
@@ -55,10 +51,7 @@ _AUTH_PROVIDER = os.getenv('JSW_AUTH_PROVIDER', 'ldap').strip().lower()
 _AUTH_USER = contextvars.ContextVar('jsw_auth_user', default=None)
 _BF1_STORAGE_LOCATIONS = ('CS-BF MECH','CS-BF INST','CS-BF ELT','CS-BF-OPR','SUB-BF ELT &INST')
 
-# Automatic Ariba folder monitoring; the central server owns the shared database.
-_AUTO_SCAN_INTERVAL = max(30, int(os.environ.get('JSW_AUTO_SCAN_INTERVAL_SECONDS', '120')))
-_AUTO_SCAN_THREAD = None
-_AUTO_SCAN_STOP = threading.Event()
+# Ariba Excel ingestion is handled by the separate administrator-side importer utility.
 
 
 # One active browser session per employee. Heartbeat checks connectivity;
@@ -66,27 +59,33 @@ _AUTO_SCAN_STOP = threading.Event()
 SESSION_NETWORK_TIMEOUT_SECONDS = 5 * 60
 SESSION_IDLE_TIMEOUT_SECONDS = 30 * 60
 SESSION_HEARTBEAT_INTERVAL_SECONDS = 30
-
-
+LOGIN_WINDOW_SECONDS = 300
+LOGIN_MAX_ATTEMPTS = 8
+LOGIN_MAX_IP_ATTEMPTS = 40
+_LOGIN_ATTEMPTS = {}
+_LOGIN_ATTEMPTS_LOCK = threading.Lock()
+_SCHEMA_READY = False
 def _now_dt():
     return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
 
 
-def _ensure_auth_sessions(c):
-    c.execute("""CREATE TABLE IF NOT EXISTS auth_sessions (
-        token_hash TEXT PRIMARY KEY, user_json TEXT NOT NULL,
-        expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
-        employee_key TEXT, last_seen_at TEXT, last_activity_at TEXT
-    )""")
-    columns = c.columns('auth_sessions')
-    for name in ('employee_key', 'last_seen_at', 'last_activity_at'):
-        if name not in columns:
-            c.execute(f'ALTER TABLE auth_sessions ADD COLUMN {name} TEXT')
-    c.execute('CREATE INDEX IF NOT EXISTS idx_auth_sessions_employee ON auth_sessions(employee_key)')
-    now = _now_dt()
-    network_cutoff = (now - datetime.timedelta(seconds=SESSION_NETWORK_TIMEOUT_SECONDS)).isoformat()
-    idle_cutoff = (now - datetime.timedelta(seconds=SESSION_IDLE_TIMEOUT_SECONDS)).isoformat()
-    c.execute("DELETE FROM auth_sessions WHERE COALESCE(last_seen_at,created_at) < ? OR COALESCE(last_activity_at,created_at) < ?", (network_cutoff, idle_cutoff))
+def _ensure_auth_sessions(c, *, prune_expired=False):
+    if not _SCHEMA_READY:
+        c.execute("""CREATE TABLE IF NOT EXISTS auth_sessions (
+            token_hash TEXT PRIMARY KEY, user_json TEXT NOT NULL,
+            expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
+            employee_key TEXT, last_seen_at TEXT, last_activity_at TEXT
+        )""")
+        columns = c.columns('auth_sessions')
+        for name in ('employee_key', 'last_seen_at', 'last_activity_at'):
+            if name not in columns:
+                c.execute(f'ALTER TABLE auth_sessions ADD COLUMN {name} TEXT')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_auth_sessions_employee ON auth_sessions(employee_key)')
+    if prune_expired:
+        now = _now_dt()
+        network_cutoff = (now - datetime.timedelta(seconds=SESSION_NETWORK_TIMEOUT_SECONDS)).isoformat()
+        idle_cutoff = (now - datetime.timedelta(seconds=SESSION_IDLE_TIMEOUT_SECONDS)).isoformat()
+        c.execute("DELETE FROM auth_sessions WHERE expires_at<=? OR COALESCE(last_seen_at,created_at) < ? OR COALESCE(last_activity_at,created_at) < ?", (now.isoformat(), network_cutoff, idle_cutoff))
 
 
 def _read_auth_user(token, *, touch_activity=False, touch_heartbeat=False):
@@ -98,10 +97,12 @@ def _read_auth_user(token, *, touch_activity=False, touch_heartbeat=False):
     idle_cutoff = (now - datetime.timedelta(seconds=SESSION_IDLE_TIMEOUT_SECONDS)).isoformat()
     with db() as c:
         _ensure_auth_sessions(c)
-        row = c.execute('SELECT user_json,last_seen_at,last_activity_at FROM auth_sessions WHERE token_hash=?', (digest,)).fetchone()
+        row = c.execute('SELECT user_json,last_seen_at,last_activity_at,expires_at FROM auth_sessions WHERE token_hash=?', (digest,)).fetchone()
         if not row:
             return None
-        if str(row['last_seen_at'] or '') < network_cutoff or str(row['last_activity_at'] or '') < idle_cutoff:
+        if (str(row['expires_at'] or '') <= now.isoformat() or
+                str(row['last_seen_at'] or '') < network_cutoff or
+                str(row['last_activity_at'] or '') < idle_cutoff):
             c.execute('DELETE FROM auth_sessions WHERE token_hash=?', (digest,))
             c.commit()
             return None
@@ -127,7 +128,7 @@ def _read_auth_user(token, *, touch_activity=False, touch_heartbeat=False):
         except Exception:
             current_plants = []
         current_role = str(account['role']).upper()
-        scope_changed = (current_role == 'DEPARTMENT_USER' and
+        scope_changed = (current_role == 'USER_DEPARTMENT' and
                          str(account['department'] or '') != str(user.get('department') or ''))
         plant_scope_changed = (current_role != 'SUPER_ADMIN' and
                                sorted(map(str, current_plants)) != sorted(map(str, user.get('plantCodes') or [])))
@@ -144,11 +145,94 @@ def _read_auth_user(token, *, touch_activity=False, touch_heartbeat=False):
             c.commit()
         return user
 
+def _find_dashboard_account(identity, ad_email):
+    with db() as c:
+        _ensure_supply_admin_tables(c)
+        email_candidates = [ad_email, identity.email,
+                            *(x for x in (identity.identities or []) if '@' in str(x))]
+        seen=set()
+        for candidate in email_candidates:
+            candidate=str(candidate or '').strip()
+            if not candidate or candidate.casefold() in seen:
+                continue
+            seen.add(candidate.casefold())
+            row = c.execute(
+                """SELECT employee_id,display_name,role,department,plant_codes_json,active,email
+                   FROM dashboard_users
+                   WHERE LOWER(TRIM(email))=LOWER(TRIM(?))
+                   LIMIT 1""", (candidate,)
+            ).fetchone()
+            if row:
+                return row
+        employee_candidates=[identity.employee_no, identity.username, *list(identity.identities or [])]
+        seen.clear()
+        for candidate in employee_candidates:
+            candidate=str(candidate or '').strip()
+            if not candidate or candidate.casefold() in seen:
+                continue
+            seen.add(candidate.casefold())
+            row=c.execute(
+                """SELECT employee_id,display_name,role,department,plant_codes_json,active,email
+                   FROM dashboard_users
+                   WHERE LOWER(TRIM(employee_id))=LOWER(TRIM(?))
+                   LIMIT 1""",(candidate,)
+            ).fetchone()
+            if row:
+                return row
+    return None
+
+def _create_auth_session(account, digest, employee_key, now, stamp):
+    from app.database.sqlserver import UniqueConstraintError
+    with db() as c:
+        _ensure_auth_sessions(c, prune_expired=True)
+        c.commit()
+        c.execute('BEGIN IMMEDIATE')
+        active = c.execute('SELECT token_hash FROM auth_sessions WHERE employee_key=? AND last_seen_at>=? AND last_activity_at>=? LIMIT 1',
+                           (employee_key, (now-datetime.timedelta(seconds=SESSION_NETWORK_TIMEOUT_SECONDS)).isoformat(),
+                            (now-datetime.timedelta(seconds=SESSION_IDLE_TIMEOUT_SECONDS)).isoformat())).fetchone()
+        if active:
+            c.rollback()
+            raise HTTPException(status_code=409, detail='This account already has an active Control Tower session on another browser or device. Log out there, or wait for the session to expire.')
+        try:
+            c.execute('INSERT INTO auth_sessions(token_hash,user_json,expires_at,created_at,employee_key,last_seen_at,last_activity_at) VALUES(?,?,?,?,?,?,?)',
+                      (digest, json.dumps(account), (now+datetime.timedelta(hours=8)).isoformat(), stamp, employee_key, stamp, stamp))
+        except UniqueConstraintError as exc:
+            c.rollback()
+            raise HTTPException(status_code=409, detail='This account already has an active Control Tower session. Log out there, or wait for the session to expire.') from exc
+        c.commit()
+
 @app.post('/api/auth/login')
 async def auth_login(request: Request):
-    payload = await request.json()
+    if int(request.headers.get('content-length') or 0) > 16_384:
+        raise HTTPException(status_code=413, detail='Login request is too large.')
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail='Invalid login request.') from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail='Invalid login request.')
     ad_email = str(payload.get('username','')).strip()
     password = str(payload.get('password',''))
+    client_ip = request.client.host if request.client else 'unknown'
+    attempt_key = ('account', ad_email.casefold())
+    ip_key = ('ip', client_ip)
+    now_mono = time.monotonic()
+    with _LOGIN_ATTEMPTS_LOCK:
+        for key, attempts in list(_LOGIN_ATTEMPTS.items()):
+            fresh = [stamp for stamp in attempts if now_mono - stamp < LOGIN_WINDOW_SECONDS]
+            if fresh:
+                _LOGIN_ATTEMPTS[key] = fresh
+            else:
+                _LOGIN_ATTEMPTS.pop(key, None)
+        if len(_LOGIN_ATTEMPTS) > 10_000:
+            oldest = sorted(_LOGIN_ATTEMPTS.items(), key=lambda item: item[1][-1] if item[1] else 0)
+            for key, _ in oldest[:len(_LOGIN_ATTEMPTS) - 8_000]:
+                _LOGIN_ATTEMPTS.pop(key, None)
+        if (len(_LOGIN_ATTEMPTS.get(attempt_key, [])) >= LOGIN_MAX_ATTEMPTS or
+                len(_LOGIN_ATTEMPTS.get(ip_key, [])) >= LOGIN_MAX_IP_ATTEMPTS):
+            raise HTTPException(status_code=429, detail='Too many sign-in attempts. Try again in a few minutes.')
+        _LOGIN_ATTEMPTS.setdefault(attempt_key, []).append(now_mono)
+        _LOGIN_ATTEMPTS.setdefault(ip_key, []).append(now_mono)
     if _AUTH_PROVIDER == 'ldap':
         # AD verifies the password; the local dashboard user registry grants
         # the application role and plant/department scope. AD membership alone
@@ -156,33 +240,21 @@ async def auth_login(request: Request):
         try:
             if _LDAP_IMPORT_ERROR is not None:
                 _auth_logger.exception("LDAP authentication module import failed", exc_info=_LDAP_IMPORT_ERROR)
-            identity = _ldap_authenticate(ad_email, password)
+            identity = await run_in_threadpool(_ldap_authenticate, ad_email, password)
         except LDAPAuthenticationError as exc:
             message = str(exc)
             status = 503 if any(term in message.lower() for term in ('connect', 'configuration', 'disabled', 'could not be loaded', 'dependency', 'temporarily unavailable')) else 401
-            raise HTTPException(status_code=status, detail=message) from exc
+            if status == 401:
+                raise HTTPException(status_code=401, detail='Sign-in failed. Check your credentials or contact the administrator.') from exc
+            raise HTTPException(status_code=status, detail='Directory authentication is temporarily unavailable.') from exc
         except Exception as exc:
             # Never expose LDAP library details, server names, or credentials.
             raise HTTPException(status_code=503, detail='JSW directory authentication is temporarily unavailable.') from exc
+        with _LOGIN_ATTEMPTS_LOCK:
+            _LOGIN_ATTEMPTS.pop(attempt_key, None)
+            _LOGIN_ATTEMPTS.pop(ip_key, None)
 
-        with db() as c:
-            _ensure_supply_admin_tables(c)
-            candidates = list(identity.identities or [])
-            if identity.employee_no:
-                candidates.insert(0, identity.employee_no)
-            if ad_email:
-                candidates.insert(0, ad_email.strip())
-            account_row = None
-            for candidate in candidates:
-                account_row = c.execute(
-                    """SELECT employee_id,display_name,role,department,plant_codes_json,active,email
-                       FROM dashboard_users
-                       WHERE LOWER(TRIM(employee_id))=LOWER(TRIM(?))
-                          OR LOWER(TRIM(email))=LOWER(TRIM(?))
-                       LIMIT 1""", (candidate, candidate)
-                ).fetchone()
-                if account_row:
-                    break
+        account_row = await run_in_threadpool(_find_dashboard_account, identity, ad_email)
         if not account_row or not bool(account_row['active']):
             # Authentication-only pilot: prove that a JSW employee can sign in
             # to AD without granting any dashboard role or data access.
@@ -195,8 +267,8 @@ async def auth_login(request: Request):
             assigned_plants = json.loads(account_row['plant_codes_json'] or '[]')
         except Exception:
             assigned_plants = []
-        role = str(account_row['role']).upper()
-        if role not in ('SUPER_ADMIN', 'DEPARTMENT_USER', 'VIEWER'):
+        role = normalize_role(account_row['role'])
+        if role not in ('SUPER_ADMIN', 'USER_DEPARTMENT', 'ALL_DEPARTMENT'):
             raise HTTPException(status_code=403, detail='Your Control Tower role is invalid. Contact the administrator.')
         if role == 'SUPER_ADMIN':
             assigned_plants = ['1007','1020','1021','9041','9042','1029','1811']
@@ -206,7 +278,7 @@ async def auth_login(request: Request):
             'plant': 'ALL' if role == 'SUPER_ADMIN' else (assigned_plants[0] if assigned_plants else ''),
             'plantCode': assigned_plants[0] if assigned_plants else '',
             'plantCodes': assigned_plants,
-            'department': 'ALL' if role in ('SUPER_ADMIN','VIEWER') else str(account_row['department'] or ''),
+            'department': 'ALL' if role in ('SUPER_ADMIN','ALL_DEPARTMENT') else str(account_row['department'] or ''),
             'displayName': str(account_row['display_name'] or identity.display_name or identity.username),
             'email': str(account_row['email'] or identity.email or ''),
             'authProvider': 'JSW Active Directory'
@@ -220,21 +292,12 @@ async def auth_login(request: Request):
     employee_key = str(account.get('employeeId') or account.get('email') or '').strip().casefold()
     if not employee_key:
         raise HTTPException(status_code=403, detail='Your account has no valid employee identity. Contact the administrator.')
-    with db() as c:
-        _ensure_auth_sessions(c)
-        c.commit()
-        c.execute('BEGIN IMMEDIATE')
-        active = c.execute('SELECT token_hash FROM auth_sessions WHERE employee_key=? AND last_seen_at>=? AND last_activity_at>=? LIMIT 1',
-                           (employee_key, (now-datetime.timedelta(seconds=SESSION_NETWORK_TIMEOUT_SECONDS)).isoformat(),
-                            (now-datetime.timedelta(seconds=SESSION_IDLE_TIMEOUT_SECONDS)).isoformat())).fetchone()
-        if active:
-            c.rollback()
-            raise HTTPException(status_code=409, detail='This account already has an active Control Tower session on another browser or device. Log out there, or wait for the session to expire.')
-        c.execute('INSERT INTO auth_sessions(token_hash,user_json,expires_at,created_at,employee_key,last_seen_at,last_activity_at) VALUES(?,?,?,?,?,?,?)',
-                  (digest, json.dumps(account), (now+datetime.timedelta(hours=8)).isoformat(), stamp, employee_key, stamp, stamp))
-        c.commit()
+    await run_in_threadpool(_create_auth_session, account, digest, employee_key, now, stamp)
     response = JSONResponse({'authenticated':True,'user':account})
-    cookie_secure = os.getenv('JSW_COOKIE_SECURE', '0').strip().lower() in {'1','true','yes','on'}
+    with _LOGIN_ATTEMPTS_LOCK:
+        _LOGIN_ATTEMPTS.pop(attempt_key, None)
+        _LOGIN_ATTEMPTS.pop(ip_key, None)
+    cookie_secure = os.getenv('JSW_COOKIE_SECURE', '1').strip().lower() in {'1','true','yes','on'}
     response.set_cookie('jsw_prpo_session', token, httponly=True, samesite='lax', secure=cookie_secure, max_age=8*60*60, path='/')
     return response
 
@@ -277,21 +340,64 @@ def auth_logout(request: Request):
 @app.middleware('http')
 async def enforce_demo_rbac(request: Request, call_next):
     path = request.url.path
+    if path.startswith('/api/'):
+        content_length = request.headers.get('content-length')
+        json_body_paths = {
+            '/api/auth/login', '/api/dashboard-settings',
+            '/api/plant/1007/department-mapping', '/api/department-mapping',
+            '/api/records/search', '/api/movement/compare', '/api/admin/users',
+            '/api/admin/supply/creators',
+        }
+        expects_json = ('application/json' in request.headers.get('content-type', '').casefold() or
+                        path in json_body_paths or
+                        (path.startswith('/api/admin/supply/creators/') and path != '/api/admin/supply/creators/refresh'))
+        try:
+            body_length = int(content_length or 0)
+        except ValueError:
+            return JSONResponse({'detail': 'Invalid request length.'}, status_code=400)
+        if (request.method not in ('GET', 'HEAD', 'OPTIONS') and
+                expects_json and content_length is None):
+            return JSONResponse({'detail': 'Content-Length is required for JSON requests.'}, status_code=411)
+        max_body = 2 * 1024 * 1024
+        if request.method not in ('GET', 'HEAD', 'OPTIONS') and body_length > max_body:
+            return JSONResponse({'detail': 'Request body is too large.'}, status_code=413)
+        origin = request.headers.get('origin')
+        referer = request.headers.get('referer')
+        host = request.headers.get('host', '').casefold()
+        source_host = ''
+        if origin:
+            from urllib.parse import urlsplit
+            source_host = urlsplit(origin).netloc.casefold()
+        elif referer:
+            from urllib.parse import urlsplit
+            source_host = urlsplit(referer).netloc.casefold()
+        fetch_site = request.headers.get('sec-fetch-site', '').casefold()
+        if fetch_site == 'cross-site' or (source_host and host and source_host != host):
+            return JSONResponse({'detail': 'Cross-origin request rejected.'}, status_code=403)
+        if request.method not in ('GET', 'HEAD', 'OPTIONS') and (not source_host or not host):
+            return JSONResponse({'detail': 'Cross-origin request rejected.'}, status_code=403)
     if not path.startswith('/api/') or path in ('/api/auth/login','/api/auth/me','/api/auth/heartbeat','/api/auth/logout','/api/build-info'):
         return await call_next(request)
     token = request.cookies.get('jsw_prpo_session','')
-    user = _read_auth_user(token)
+    user = getattr(request.state, 'authenticated_user', None)
+    if not user:
+        user = await run_in_threadpool(_read_auth_user, token)
     if not user:
         return JSONResponse({'detail':'Authentication required. Please sign in again.'}, status_code=401)
-    if user.get('role') == 'DEPARTMENT_USER':
-        user=_resolve_department_scope(user)
+    # Administrative identity/configuration endpoints are private to SUPER_ADMIN,
+    # including their GET/list variants. Read-only business reporting remains
+    # available to ALL_DEPARTMENT and USER_DEPARTMENT.
+    if user.get('role') != 'SUPER_ADMIN' and (path == '/api/admin' or path.startswith('/api/admin/')):
+        return JSONResponse({'detail':'Super Admin permission required.'}, status_code=403)
+    if user.get('role') == 'USER_DEPARTMENT':
+        user=await run_in_threadpool(_resolve_department_scope, user)
         blocked = (
-            '/api/import', '/api/import-now', '/api/scan', '/api/database',
+            '/api/import', '/api/scan', '/api/database',
             '/api/department-mapping', '/api/plant/1007/department-mapping', '/api/delete',
         )
         if any(path == x or path.startswith(x + '/') for x in blocked) or (request.method not in ('GET','HEAD') and path not in ('/api/records/search','/api/movement/compare')):
             return JSONResponse({'detail':'Administrator permission required.'}, status_code=403)
-    elif user.get('role') == 'VIEWER':
+    elif user.get('role') == 'ALL_DEPARTMENT':
         # Viewer is read-only. POST is allowed only for read/query operations.
         read_only_posts = ('/api/records/search', '/api/movement/compare')
         if request.method not in ('GET','HEAD','OPTIONS') and path not in read_only_posts:
@@ -314,16 +420,6 @@ async def prevent_stale_dashboard_cache(request: Request, call_next):
     return response
 
 
-# Report ingestion runs separately from web-server startup. The central SQL Server
-# snapshots remain readable while a new/revised report is imported in the background.
-_import_lock = threading.Lock()
-_import_thread = None
-_import_state = {
-    'running': False, 'started_at': None, 'finished_at': None,
-    'results': [], 'error': None, 'last_scan': None,
-    'total_files': 0, 'completed_files': 0, 'current_file': None,
-    'current_file_started_at': None, 'last_file_status': None, 'worker_count': 1
-}
 app.mount('/static',StaticFiles(directory=BASE/'app'/'static'),name='static')
 
 SUPPLY_DEFAULTS = {
@@ -348,7 +444,8 @@ SUPPLY_DEFAULTS = {
 }
 
 def ensure_settings(c):
-    c.execute("CREATE TABLE IF NOT EXISTS dashboard_config (config_key TEXT PRIMARY KEY, config_value TEXT NOT NULL)")
+    if not _SCHEMA_READY:
+        c.execute("CREATE TABLE IF NOT EXISTS dashboard_config (config_key TEXT PRIMARY KEY, config_value TEXT NOT NULL)")
     row=c.execute("SELECT config_value FROM dashboard_config WHERE config_key='supply_defaults'").fetchone()
     if not row:
         c.execute("INSERT INTO dashboard_config(config_key,config_value) VALUES('supply_defaults',?)",(json.dumps(SUPPLY_DEFAULTS),))
@@ -435,8 +532,21 @@ from urllib.parse import parse_qsl, urlencode
 _DEFAULT_SCOPE_EXEMPT = (
     '/api/records', '/api/records/search', '/api/export.xlsx', '/api/export.csv',
     '/api/pr/', '/api/dashboard-settings', '/api/meta', '/api/dates',
-    '/api/import-status', '/api/import-now', '/api/config-status', '/api/config-audit'
+    '/api/snapshot-status', '/api/config-status', '/api/config-audit',
+    '/api/auth', '/api/build-info', '/api/system'
 )
+
+def _dashboard_settings_for_middleware():
+    with db() as c:
+        return ensure_settings(c)
+
+def _dashboard_cache_revisions():
+    with db() as c:
+        ensure_app_meta(c)
+        cr=c.execute("SELECT meta_value FROM app_meta WHERE meta_key='config_revision'").fetchone()
+        dr=c.execute("SELECT meta_value FROM app_meta WHERE meta_key='data_revision'").fetchone()
+        snaprow=c.execute("SELECT id FROM snapshot_runs ORDER BY report_date DESC,id DESC LIMIT 1").fetchone()
+        return (cr[0] if cr else '1', dr[0] if dr else '0', snaprow[0] if snaprow else 'none')
 
 def _scope_values(current, allowed):
     allowed=[str(x).strip() for x in (allowed or []) if str(x).strip()]
@@ -450,9 +560,16 @@ def _scope_values(current, allowed):
 @app.middleware("http")
 async def enforce_dashboard_setting_defaults(request: Request, call_next):
     path=request.url.path
-    if path.startswith('/api/') and not any(path == x or path.startswith(x) for x in _DEFAULT_SCOPE_EXEMPT):
+    if path.startswith('/api/') and not any(path == x or path.startswith(x.rstrip('/') + '/') for x in ('/api/auth','/api/build-info','/api/system')):
+        user = getattr(request.state, 'authenticated_user', None)
+        if not user:
+            user = await run_in_threadpool(_read_auth_user, request.cookies.get('jsw_prpo_session',''))
+        if not user:
+            return JSONResponse({'detail':'Authentication required. Please sign in again.'}, status_code=401)
+        request.state.authenticated_user=user
+    if path.startswith('/api/') and not any(path == x or path.startswith(x.rstrip('/') + '/') for x in _DEFAULT_SCOPE_EXEMPT):
         try:
-            with db() as c: cfg=ensure_settings(c)
+            cfg=await run_in_threadpool(_dashboard_settings_for_middleware)
             pairs=parse_qsl(request.scope.get('query_string',b'').decode('latin1'),keep_blank_values=True)
             query={}
             for k,v in pairs: query.setdefault(k,[]).append(v)
@@ -465,7 +582,9 @@ async def enforce_dashboard_setting_defaults(request: Request, call_next):
                 else: query.pop(key,None)
             request.scope['query_string']=urlencode([(k,v) for k,vs in query.items() for v in vs],doseq=True).encode('latin1')
         except Exception:
-            pass
+            # This middleware applies configured cohort defaults to dashboard
+            # reads. Continue only when those settings were read successfully.
+            return JSONResponse({'detail':'Dashboard settings are temporarily unavailable.'}, status_code=503)
     return await call_next(request)
 
 _DASHBOARD_API_CACHE={}
@@ -481,16 +600,11 @@ async def cache_readonly_dashboard_responses(request: Request, call_next):
     if request.method!='GET' or request.url.path not in _DASHBOARD_CACHE_PATHS:
         return await call_next(request)
     token=request.cookies.get('jsw_prpo_session','')
-    user=_read_auth_user(token) or {}
+    user=await run_in_threadpool(_read_auth_user, token) or {}
+    if user:
+        request.state.authenticated_user=user
     try:
-        with db() as c:
-            ensure_app_meta(c)
-            cr=c.execute("SELECT meta_value FROM app_meta WHERE meta_key='config_revision'").fetchone()
-            dr=c.execute("SELECT meta_value FROM app_meta WHERE meta_key='data_revision'").fetchone()
-            snaprow=c.execute("SELECT id FROM snapshot_runs ORDER BY report_date DESC,id DESC LIMIT 1").fetchone()
-            config_rev=cr[0] if cr else '1'
-            data_rev=dr[0] if dr else '0'
-            snapshot_id=snaprow[0] if snaprow else 'none'
+        config_rev,data_rev,snapshot_id=await run_in_threadpool(_dashboard_cache_revisions)
     except Exception:
         return await call_next(request)
     identity=(user.get('employeeId'),user.get('role'),user.get('department'),tuple(user.get('storage_locations') or []))
@@ -565,17 +679,24 @@ def canonical_plant1007_department(value):
 
 DEPARTMENT_UNMAPPED = set(['NA', 'SITEUNLOADMATL', 'BF3PROJECT', 'CSMPPGCICJSW', 'SUBSTRMECHCPP4', 'CSCTL', 'JSWPROJECTSTR', 'CSDRAWING', 'CONVEYORMAINT', 'SUBSTRELECCPP4', 'SUBAGGLOCAPEX', 'DONOTUSE', 'HOSEBANK', 'CSCBPOPRATION', 'SCRAPYARDGEN'])
 
+def _ensure_department_master(conn):
+    # Provisioning loads the versioned master. Runtime queries must not issue DDL
+    # or re-import the master file into SQL.
+    if not _SCHEMA_READY:
+        return ensure_department_master(conn)
+    return None
+
 def department_for_storage(value, plant='', conn=None):
     """Resolve strictly from approved Plant Code + Storage Location Code master."""
     if conn is not None:
         return lookup_department(conn, plant, value)
     with db() as c:
-        ensure_department_master(c)
+        _ensure_department_master(c)
         return lookup_department(c, plant, value)
 
 def load_department_mapping(c):
     # Load the approved plant+storage-code master. This is independent of legacy name-only mappings.
-    ensure_department_master(c)
+    _ensure_department_master(c)
     row=c.execute("SELECT config_value FROM dashboard_config WHERE config_key='department_mapping'").fetchone()
     mapping_version='plant1007-final-20261202-v1'
     if row:
@@ -646,27 +767,28 @@ def db():
         c.close()
 
 def ensure_app_meta(c):
-    c.execute("""CREATE TABLE IF NOT EXISTS app_meta(
-        meta_key TEXT PRIMARY KEY, meta_value TEXT NOT NULL
-    )""")
-    c.execute("""CREATE TABLE IF NOT EXISTS config_audit_log(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        revision INTEGER NOT NULL,
-        actor_employee_id TEXT,
-        actor_role TEXT,
-        action TEXT NOT NULL,
-        changed_at TEXT NOT NULL,
-        old_value TEXT,
-        new_value TEXT
-    )""")
+    if not _SCHEMA_READY:
+        c.execute("""CREATE TABLE IF NOT EXISTS app_meta(
+            meta_key TEXT PRIMARY KEY, meta_value TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS config_audit_log(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            revision INTEGER NOT NULL,
+            actor_employee_id TEXT,
+            actor_role TEXT,
+            action TEXT NOT NULL,
+            changed_at TEXT NOT NULL,
+            old_value TEXT,
+            new_value TEXT
+        )""")
     c.execute("INSERT OR IGNORE INTO app_meta(meta_key,meta_value) VALUES('config_revision','1')")
     c.execute("INSERT OR IGNORE INTO app_meta(meta_key,meta_value) VALUES('data_revision','0')")
 
 def bump_config_revision(c, action, old_value=None, new_value=None):
     ensure_app_meta(c)
+    c.execute("UPDATE app_meta SET meta_value=CAST(meta_value AS INTEGER)+1 WHERE meta_key='config_revision'")
     row=c.execute("SELECT meta_value FROM app_meta WHERE meta_key='config_revision'").fetchone()
-    revision=int(row[0] if row else 0)+1
-    c.execute("INSERT INTO app_meta(meta_key,meta_value) VALUES('config_revision',?) ON CONFLICT(meta_key) DO UPDATE SET meta_value=excluded.meta_value",(str(revision),))
+    revision=int(row[0] if row else 1)
     user=_AUTH_USER.get() or {}
     c.execute("""INSERT INTO config_audit_log(
         revision,actor_employee_id,actor_role,action,changed_at,old_value,new_value
@@ -723,7 +845,7 @@ def _norm_department_key(value):
 def _resolve_department_scope(user, c=None):
     """Resolve department access from the approved plant + storage-code master."""
     user=dict(user or {})
-    if user.get('role')!='DEPARTMENT_USER':
+    if user.get('role')!='USER_DEPARTMENT':
         return user
     if c is None:
         with db() as conn:
@@ -736,7 +858,7 @@ def _resolve_department_scope(user, c=None):
             plants=[str(user.get('plantCode')).strip()]
         pairs=[]
         if conn is not None:
-            ensure_department_master(conn)
+            _ensure_department_master(conn)
             sql="SELECT plant_code,storage_location_code,storage_location_name FROM department_storage_master WHERE mapping_status='CONFIRMED' AND LOWER(TRIM(department))=LOWER(TRIM(?))"
             args=[str(user.get('department') or '')]
             if plants:
@@ -760,7 +882,7 @@ def _append_department_pair_scope(where, args, alias='', *, po_table=False):
     are deliberately not exposed to a department-scoped user.
     """
     user = _AUTH_USER.get() or {}
-    if user.get('role') != 'DEPARTMENT_USER':
+    if user.get('role') != 'USER_DEPARTMENT':
         return
     department = str(user.get('department') or '').strip()
     if not department:
@@ -768,6 +890,8 @@ def _append_department_pair_scope(where, args, alias='', *, po_table=False):
         return
     if po_table:
         a = alias or 'o.'
+        # Attribute PO records through any retained PR workflow snapshot.
+        # Completed PRs may have no pending task in the PO's own snapshot.
         where.append(f"EXISTS (SELECT 1 FROM pending_tasks dept_pt "
                      f"JOIN department_storage_master dept_map "
                      f"ON dept_map.plant_code=dept_pt.plant "
@@ -776,6 +900,7 @@ def _append_department_pair_scope(where, args, alias='', *, po_table=False):
                      f"WHERE dept_pt.pr_number={a}pr_number "
                      f"AND LOWER(TRIM(dept_map.department))=LOWER(TRIM(?)))")
         args.append(department)
+        return
     else:
         a = alias
         pairs = user.get('storage_location_pairs') or []
@@ -791,7 +916,7 @@ def _append_department_pair_scope(where, args, alias='', *, po_table=False):
 
 def _department_user_can_access_pr(c, pr_number, user=None):
     user = user or _AUTH_USER.get() or {}
-    if user.get('role') != 'DEPARTMENT_USER':
+    if user.get('role') != 'USER_DEPARTMENT':
         return True
     department = str(user.get('department') or '').strip()
     if not department:
@@ -806,36 +931,10 @@ def _department_user_can_access_pr(c, pr_number, user=None):
 
 
 def add_filter(where,args,value,col,alias=''):
-    # Enforce the authenticated BF1 user's department boundary in every query
-    # path that uses the shared filter helper. Client-supplied query parameters
-    # cannot widen this server-side restriction.
-    auth_user = _AUTH_USER.get()
+    # Authorization scope is applied by _append_department_pair_scope at each
+    # query boundary. User-selected filters remain ordinary narrowing filters;
+    # they can never widen the approved department pair set.
     pre = alias
-    if auth_user and auth_user.get('role') == 'DEPARTMENT_USER':
-        if col == 'plant':
-            plant_codes=[str(x).strip() for x in (auth_user.get('plantCodes') or []) if str(x).strip()]
-            if not plant_codes and auth_user.get('plantCode'):
-                plant_codes=[str(auth_user.get('plantCode')).strip()]
-            if plant_codes:
-                where.append(f"{pre}plant IN ({','.join(['?']*len(plant_codes))})"); args.extend(plant_codes)
-        elif col == 'location':
-            user_location=str(auth_user.get('location') or '').strip()
-            if user_location:
-                where.append(f"LOWER(TRIM(COALESCE({pre}location,''))) LIKE ?"); args.append('%'+user_location.casefold()+'%')
-        elif col == 'business':
-            business_values=auth_user.get('businesses') or ['JSW Steel Ltd.']
-            where.append(f"{pre}business IN ({','.join(['?']*len(business_values))})")
-            args.extend(business_values)
-        elif col == 'storage_location':
-            pairs=auth_user.get('storage_location_pairs') or []
-            if pairs:
-                pair_sql=[]
-                for pair in pairs:
-                    pair_sql.append(f"({pre}plant=? AND {pre}storage_location_code=?)")
-                    args.extend([pair['plant_code'],pair['storage_location_code']])
-                where.append('('+' OR '.join(pair_sql)+')')
-            else:
-                where.append('1=0')
     items=vals(value)
     if items:
         if col == 'location':
@@ -913,11 +1012,12 @@ def add_pr_prefix(where,args,prefix,alias=''):
 def scope_sql(scope, alias=''):
     pre=alias+'.' if alias else ''
     auth_user = _AUTH_USER.get()
-    if auth_user and auth_user.get('role') == 'DEPARTMENT_USER':
-        # The BF1 user cannot widen the data cohort with scope=all or query edits.
-        return (f" AND {pre}business='JSW Steel Ltd.'"
-                f" AND TRIM(COALESCE({pre}plant,''))='1007'"
-                f" AND LOWER(TRIM(COALESCE({pre}location,''))) LIKE '%dolvi%'")
+    if auth_user and auth_user.get('role') == 'USER_DEPARTMENT':
+        # Department users are scoped separately by _append_department_pair_scope,
+        # which uses the approved plant + storage-location-code master. Never
+        # hardcode a single company, plant or location here (users may belong to
+        # departments spanning Dolvi, Salav and Anjar).
+        return ''
     if scope == 'all': return ''
     return f" AND {pre}business IN ('JSW Steel Ltd.','JSW Green Steel Ltd.','JSW JFE Steel Limited')"
 
@@ -927,6 +1027,7 @@ def task_map(c,sid,scope='focus',pr_creator='',vertical='',filters=None,pr_numbe
     _ensure_supply_admin_tables(c)
     extra=scope_sql(scope)
     where=["snapshot_id=?", _supply_creator_exclusion_sql(), "COALESCE(pr_number,'')<>''", "(LOWER(TRIM(COALESCE(step_name,''))) NOT LIKE '1.a verify pr details%' AND LOWER(TRIM(COALESCE(step_name,'')))<>'1a. verify pr details')", "1=1"+extra]; args=[sid]
+    _append_department_pair_scope(where,args,'')
     for value,col in [(pr_creator,'pr_creator_name'),(filters.get('business',''),'business'),(filters.get('plant',''),'plant'),(filters.get('location',''),'location'),(filters.get('sourcing',''),'sourcing'),(filters.get('step',''),'step_name'),(filters.get('tat',''),'tat_status'),(filters.get('task_owner',''),'task_owner'),(filters.get('storage_location',''),'storage_location')]:
         add_filter(where,args,value,col)
     add_pr_prefix(where,args,filters.get('pr_prefix',''))
@@ -974,8 +1075,13 @@ def movement_calc(c,old_s,new_s,scope='focus',pr_creator='',vertical='',filters=
     extra='' if explicit_list else scope_sql(scope,'o')
     _ensure_supply_admin_tables(c)
     exclusion=_supply_creator_exclusion_sql('o.')
-    oldpo={r['pr_number'] for r in c.execute('SELECT DISTINCT o.pr_number FROM po_records o WHERE o.snapshot_id=? AND o.pr_number IS NOT NULL AND '+exclusion+extra,(old_s['id'],))}
-    newpo={r['pr_number'] for r in c.execute('SELECT DISTINCT o.pr_number FROM po_records o WHERE o.snapshot_id=? AND o.pr_number IS NOT NULL AND '+exclusion+extra,(new_s['id'],))}
+    old_po_where=['o.snapshot_id=?','o.pr_number IS NOT NULL',exclusion+extra]; old_po_args=[old_s['id']]
+    new_po_where=['o.snapshot_id=?','o.pr_number IS NOT NULL',exclusion+extra]; new_po_args=[new_s['id']]
+    if not explicit_list:
+        _append_department_pair_scope(old_po_where,old_po_args,'o.',po_table=True)
+        _append_department_pair_scope(new_po_where,new_po_args,'o.',po_table=True)
+    oldpo={r['pr_number'] for r in c.execute('SELECT DISTINCT o.pr_number FROM po_records o WHERE '+' AND '.join(old_po_where),old_po_args)}
+    newpo={r['pr_number'] for r in c.execute('SELECT DISTINCT o.pr_number FROM po_records o WHERE '+' AND '.join(new_po_where),new_po_args)}
     # PO-only rows cannot be attributed to storage/owner/stage filters; when these are applied,
     # restrict PO transitions to PRs represented by matching pending task rows in either snapshot.
     if (not explicit_list and (vertical or any(filters.values()))) or storage_values:
@@ -1053,7 +1159,7 @@ def movement_calc(c,old_s,new_s,scope='focus',pr_creator='',vertical='',filters=
 
 @app.get('/api/build-info')
 def build_info():
-    return {'build_id':BUILD_ID,'program_dir':str(BASE),'html_file':str(BASE/'app'/'static'/'index.html')}
+    return {'build_id':BUILD_ID}
 
 @app.get('/')
 def home(request: Request):
@@ -1068,13 +1174,12 @@ def login_preview():
 
 @app.get('/api/meta')
 def meta():
-    # Never scan or open Excel workbooks in a dashboard request. Return the
-    # latest committed snapshot immediately; imports run in a background thread.
+    # Dashboard facts are read exclusively from committed SQL Server snapshots.
     with db() as c:
         s=c.execute('SELECT * FROM snapshot_runs ORDER BY report_date DESC,id DESC LIMIT 1').fetchone()
         dates=[dict(x) for x in c.execute('SELECT id,report_date,file_name,imported_at,pending_rows,po_rows,nfa_rows,pending_source_rows,pending_skipped_rows,po_source_rows,po_skipped_rows,nfa_source_rows,nfa_skipped_rows FROM snapshot_runs ORDER BY report_date')]
     auth_user = _AUTH_USER.get()
-    if auth_user and auth_user.get('role') == 'DEPARTMENT_USER':
+    if auth_user and auth_user.get('role') == 'USER_DEPARTMENT':
         # Department users only need the reporting date; do not disclose
         # company-wide row counts, source filenames or import diagnostics.
         latest_public = dict(s) if s else None
@@ -1083,26 +1188,18 @@ def meta():
                         'pending_skipped_rows','po_source_rows','po_skipped_rows',
                         'nfa_source_rows','nfa_skipped_rows'):
                 latest_public.pop(key, None)
-        with _import_lock:
-            department_import_running=bool(_import_state.get('running'))
-            department_import_finished=_import_state.get('finished_at')
         return {'latest':latest_public,
-                'snapshots':[{'id':x['id'],'report_date':x['report_date']} for x in dates],
-                'import_status':{'running':department_import_running,
-                                 'finished_at':department_import_finished}}
-    with _import_lock: state=dict(_import_state)
-    import_results=state.get('results') or []
-    import_status={k:state.get(k) for k in ('running','started_at','finished_at','error','last_scan',
-                                                   'total_files','completed_files','current_file',
-                                                   'current_file_started_at','last_file_status','worker_count')}
-    import_status.update({
-        'results':import_results,
-        'error_count':sum(1 for x in import_results if x.get('status')=='error'),
-        'skipped_count':sum(1 for x in import_results if x.get('status')=='skipped'),
-        'imported_count':sum(1 for x in import_results if x.get('status')=='imported'),
-        'unchanged_count':sum(1 for x in import_results if x.get('status')=='unchanged'),
-    })
-    return {'latest':dict(s) if s else None,'snapshots':dates,'import_status':import_status}
+                'snapshots':[{'id':x['id'],'report_date':x['report_date']} for x in dates]}
+    if auth_user and auth_user.get('role') != 'SUPER_ADMIN':
+        latest_public = dict(s) if s else None
+        if latest_public:
+            for key in ('file_name','pending_rows','po_rows','nfa_rows','pending_source_rows',
+                        'pending_skipped_rows','po_source_rows','po_skipped_rows',
+                        'nfa_source_rows','nfa_skipped_rows'):
+                latest_public.pop(key, None)
+        return {'latest': latest_public,
+                'snapshots': [{'id': x['id'], 'report_date': x['report_date']} for x in dates]}
+    return {'latest':dict(s) if s else None,'snapshots':dates}
 
 @app.get('/api/dashboard-settings')
 def get_dashboard_settings():
@@ -1138,6 +1235,7 @@ def filters(scope:str='focus',pr_prefix:str='supply',business:str='',location:st
         supply_default_plants=set(cfg.get('plants',[])) if pr_prefix=='supply' else set()
         for key,col in [('business','business'),('plant','plant'),('location','location'),('sourcing','sourcing'),('step','step_name'),('tat','tat_status'),('task_owner','task_owner'),('storage_location','storage_location')]:
             prefix_where=[]; prefix_args=[]
+            _append_department_pair_scope(prefix_where,prefix_args,'')
             if key=='storage_location':
                 add_pr_prefix(prefix_where,prefix_args,pr_prefix)
             for selected, selected_col in ((business,'business'),(location,'location'),(plant,'plant')):
@@ -1298,7 +1396,7 @@ async def save_plant1007_department_mapping(request: Request):
 def get_approved_department_master():
     require_super_admin()
     with db() as c:
-        ensure_department_master(c)
+        _ensure_department_master(c)
         rows=c.execute("SELECT plant_code,storage_location_code,storage_location_name,department,location_name,supply_pending_rows,mapping_status,reviewer_comments FROM department_storage_master ORDER BY CAST(plant_code AS INTEGER),CAST(storage_location_code AS INTEGER)").fetchall()
         departments=sorted({str(r['department']) for r in rows},key=str.casefold)
         return {'version':DEPARTMENT_MASTER_VERSION,'record_count':len(rows),'confirmed_count':sum(1 for r in rows if r['mapping_status']=='CONFIRMED'),'departments':departments,'items':[dict(r) for r in rows],'unmapped_label':'Unmapped','matching_key':['plant_code','storage_location_code'],'supply_pr_prefixes':['160','084']}
@@ -1345,7 +1443,7 @@ def department_options(scope:str='focus',pr_prefix:str='supply'):
         where=["p.storage_location IS NOT NULL", "TRIM(p.storage_location)<>''", "p.storage_location<>'-'", "COALESCE(p.pr_number,'')<>''"]
         args=[]
         auth_user = _AUTH_USER.get()
-        if auth_user and auth_user.get('role') == 'DEPARTMENT_USER':
+        if auth_user and auth_user.get('role') == 'USER_DEPARTMENT':
             add_filter(where,args,'|'.join((_AUTH_USER.get() or {}).get('storage_locations') or []),'storage_location','p.')
         add_pr_prefix(where,args,pr_prefix,'p.')
         # Keep the company's configured default business boundary, but union every
@@ -1377,14 +1475,13 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
         _ensure_supply_admin_tables(c)
         s=latest(c); sid=s['id']
         where=['snapshot_id=?',_supply_creator_exclusion_sql()]; args=[sid]; where.append('1=1'+scope_sql(scope))
+        _append_department_pair_scope(where,args,'')
         for v,col in [(business,'business'),(plant,'plant'),(location,'location'),
                       (sourcing,'sourcing'),(step,'step_name'),(tat,'tat_status'),
                       (task_owner,'task_owner'),(storage_location,'storage_location')]:
             add_filter(where,args,v,col)
         cfg=ensure_settings(c)
         auth_user = _AUTH_USER.get()
-        if auth_user and auth_user.get('role') == 'DEPARTMENT_USER':
-            add_filter(where,args,'|'.join((_AUTH_USER.get() or {}).get('storage_locations') or []),'storage_location')
         # PR Creator is a PR Search / creator-analysis filter only. The main
         # dashboard KPI population always represents the complete Supply cohort.
         add_pr_prefix(where,args,pr_prefix)
@@ -1397,6 +1494,7 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
         # task owner, TAT or exact creator spelling; reconcile against the selected
         # pending PR population instead.
         po_where=['snapshot_id=?',_supply_creator_exclusion_sql('po_records.')]; po_args=[sid]; po_where.append('1=1'+scope_sql(scope))
+        _append_department_pair_scope(po_where,po_args,'po_records.',po_table=True)
         # PO existence is checked by PR number within the company/prefix scope.
         # Do not require the PO row's plant/location to match the pending row:
         # PR identity is the reconciliation key.
@@ -1410,6 +1508,7 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
         # location cohort, including PRs no longer present in Pending Cases.
         po_cohort_where=['snapshot_id=?',_supply_creator_exclusion_sql('o.')]; po_cohort_args=[sid]
         po_cohort_where.append('1=1'+scope_sql(scope))
+        _append_department_pair_scope(po_cohort_where,po_cohort_args,'o.',po_table=True)
         for v,col in [(business,'business'),(plant,'plant'),(location,'location')]:
             add_filter(po_cohort_where,po_cohort_args,v,col)
         add_pr_prefix(po_cohort_where,po_cohort_args,pr_prefix)
@@ -1434,6 +1533,7 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
         # PRs repeated in multiple daily reports are counted once by PR number.
         po_history_where=[_supply_creator_exclusion_sql('o.'),'1=1'+scope_sql(scope,'o')]
         po_history_args=[]
+        _append_department_pair_scope(po_history_where,po_history_args,'o.',po_table=True)
         for v,col in [(business,'business'),(plant,'plant'),(location,'location')]:
             add_filter(po_history_where,po_history_args,v,col,'o.')
         add_pr_prefix(po_history_where,po_history_args,pr_prefix,'o.')
@@ -1453,7 +1553,7 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
         # cumulative historical PO population. Previously this was initialized
         # below this block, causing UnboundLocalError on /api/summary.
         selected_storage=vals(storage_location)
-        if auth_user and auth_user.get('role') == 'DEPARTMENT_USER':
+        if auth_user and auth_user.get('role') == 'USER_DEPARTMENT':
             selected_storage=sorted(set(selected_storage) & set((_AUTH_USER.get() or {}).get('storage_locations') or [])) if selected_storage else list((_AUTH_USER.get() or {}).get('storage_locations') or [])
         if selected_storage and po_created_all_ids:
             hist_marks=','.join(['?']*len(po_created_all_ids))
@@ -1793,6 +1893,10 @@ def vertical_owners(business:str='',plant:str='',location:str='',sourcing:str=''
         sn=latest(c); sid=sn['id']; cfg=ensure_settings(c)
         where=['snapshot_id=?',_supply_creator_exclusion_sql(),"COALESCE(pr_number,'')<>''","(LOWER(TRIM(COALESCE(step_name,''))) NOT LIKE '1.a verify pr details%' AND LOWER(TRIM(COALESCE(step_name,'')))<>'1a. verify pr details')"]; args=[sid]
         where.append('1=1'+scope_sql(scope))
+        # USER_DEPARTMENT sees only PRs belonging to its approved plant +
+        # storage-location department pairs. Apply this before aggregating
+        # owner counts so both totals and owner rows are department-safe.
+        _append_department_pair_scope(where,args,'')
         for value,col in [(business,'business'),(plant,'plant'),(location,'location'),
                           (sourcing,'sourcing'),(step,'step_name'),(tat,'tat_status'),
                           (task_owner,'task_owner'),(storage_location,'storage_location')]:
@@ -1802,6 +1906,7 @@ def vertical_owners(business:str='',plant:str='',location:str='',sourcing:str=''
             where.append(vertical_sql()+' IN ('+','.join('?' for _ in vals(vertical))+')')
             args.extend(vals(vertical))
         po_where=['snapshot_id=?',_supply_creator_exclusion_sql('po_records.'),'1=1'+scope_sql(scope)]; po_args=[sid]
+        _append_department_pair_scope(po_where,po_args,'po_records.',po_table=True)
         add_filter(po_where,po_args,business,'business')
         add_pr_prefix(po_where,po_args,pr_prefix)
         po_ids={r[0] for r in c.execute('SELECT DISTINCT pr_number FROM po_records WHERE '+' AND '.join(po_where),po_args) if r[0]}
@@ -1860,6 +1965,7 @@ def unmapped_prs(business:str='',plant:str='',location:str='',sourcing:str='',st
         _ensure_supply_admin_tables(c)
         sn=latest(c); sid=sn['id']; cfg=ensure_settings(c)
         where=['snapshot_id=?',_supply_creator_exclusion_sql(),"COALESCE(pr_number,'')<>''",'1=1'+scope_sql(scope)]; args=[sid]
+        _append_department_pair_scope(where,args,'')
         for value,col in [(business,'business'),(plant,'plant'),(location,'location'),(sourcing,'sourcing'),(step,'step_name'),(tat,'tat_status'),(task_owner,'task_owner'),(storage_location,'storage_location')]: add_filter(where,args,value,col)
         # Creator selection is not a dashboard-wide population filter.
         add_pr_prefix(where,args,pr_prefix)
@@ -1867,6 +1973,7 @@ def unmapped_prs(business:str='',plant:str='',location:str='',sourcing:str='',st
             vv=vals(vertical); where.append(vertical_sql()+' IN ('+','.join('?' for _ in vv)+')'); args.extend(vv)
         rows=[dict(r) for r in c.execute('SELECT * FROM pending_tasks WHERE '+' AND '.join(where),args)]
         po_where=['snapshot_id=?',_supply_creator_exclusion_sql('po_records.'),'1=1'+scope_sql(scope)]; po_args=[sid]
+        _append_department_pair_scope(po_where,po_args,'po_records.',po_table=True)
         add_filter(po_where,po_args,business,'business'); add_pr_prefix(po_where,po_args,pr_prefix)
         po_ids={r[0] for r in c.execute('SELECT DISTINCT pr_number FROM po_records WHERE '+' AND '.join(po_where),po_args) if r[0]}
         latest_rows={}
@@ -1888,7 +1995,7 @@ def unmapped_prs(business:str='',plant:str='',location:str='',sourcing:str='',st
 @app.get('/api/unmapped-prs.xlsx')
 def unmapped_prs_xlsx(business:str='',plant:str='',location:str='',sourcing:str='',step:str='',tat:str='',task_owner:str='',pr_creator:str='',storage_location:str='',vertical:str='',pr_prefix:str='supply',scope:str='focus'):
     user = _AUTH_USER.get() or {}
-    if user.get('role') not in ('SUPER_ADMIN','VIEWER'):
+    if user.get('role') not in ('SUPER_ADMIN','ALL_DEPARTMENT'):
         raise HTTPException(403,'NA / Unmapped PR Excel export is available only to Super Admin and All Department users.')
     result = unmapped_prs(business,plant,location,sourcing,step,tat,task_owner,pr_creator,storage_location,vertical,pr_prefix,scope)
     headers=['PR Number','PR Creator','Workflow Task','Task Owner','Department / Storage Location','Plant','Business','Task Start Date','TAT Days','TAT Status','PR Value']
@@ -2101,9 +2208,11 @@ def pr_detail(pr_number:str):
         _append_department_pair_scope(task_where,task_args,'')
         tasks=[dict(r) for r in c.execute(
             'SELECT * FROM pending_tasks WHERE '+' AND '.join(task_where)+' ORDER BY task_start_date,step_name', task_args)]
+        po_where=['snapshot_id=?','pr_number=?']; po_args=[sid,pr_number]
+        _append_department_pair_scope(po_where,po_args,'',po_table=True)
         pos=[dict(r) for r in c.execute(
-            'SELECT * FROM po_records WHERE snapshot_id=? AND pr_number=? ORDER BY po_date,po_number',
-            (sid,pr_number))]
+            'SELECT * FROM po_records WHERE '+' AND '.join(po_where)+' ORDER BY po_date,po_number',
+            po_args)]
 
         history_by_date={}
         # Two indexed joins replace 2 queries for every retained snapshot.
@@ -2116,13 +2225,14 @@ def pr_detail(pr_number:str):
                FROM pending_tasks pt
                JOIN snapshot_runs sr ON sr.id=pt.snapshot_id
                WHERE """+' AND '.join(history_where)+""" ORDER BY sr.report_date""",history_args).fetchall()
+        po_history_where=['po.pr_number=?']; po_history_args=[pr_number]
+        _append_department_pair_scope(po_history_where,po_history_args,'po.',po_table=True)
         po_history=c.execute(
             """SELECT sr.report_date, po.po_number,po.po_date,po.po_creator,
                       po.purchasing_group,po.pac,po.material_group,po.description,po.pr_document_type
                FROM po_records po
                JOIN snapshot_runs sr ON sr.id=po.snapshot_id
-               WHERE po.pr_number=?
-               ORDER BY sr.report_date""",(pr_number,)).fetchall()
+               WHERE """+' AND '.join(po_history_where)+""" ORDER BY sr.report_date""",po_history_args).fetchall()
         for row in task_history:
             d=history_by_date.setdefault(row['report_date'],{'report_date':row['report_date'],'tasks':[],'pos':[]})
             d['tasks'].append({k:row[k] for k in ('step_name','sourcing','task_owner','task_start_date','tat_status','tat_days','state','description')})
@@ -2140,12 +2250,13 @@ def pr_detail(pr_number:str):
             if '01095091' in creator_ids: creator_names=['Sagar Gupta']
             elif '01092322' in creator_ids: creator_names=['Priyanka K Yengandalwar']
         if not creator_names:
-            creator_names=normset([r[0] for r in c.execute(
-                """SELECT pr_creator_name FROM pending_tasks
-                   WHERE pr_number=? AND TRIM(COALESCE(pr_creator_name,''))<>''
-                   UNION SELECT pr_creator_name FROM po_records
-                   WHERE pr_number=? AND TRIM(COALESCE(pr_creator_name,''))<>''""",
-                (pr_number,pr_number)).fetchall()])
+            creator_where=['pr_number=?',"TRIM(COALESCE(pr_creator_name,''))<>''"]; creator_args=[pr_number]
+            _append_department_pair_scope(creator_where,creator_args,'')
+            creator_rows=c.execute('SELECT pr_creator_name FROM pending_tasks WHERE '+' AND '.join(creator_where),creator_args).fetchall()
+            po_creator_where=['pr_number=?',"TRIM(COALESCE(pr_creator_name,''))<>''"]; po_creator_args=[pr_number]
+            _append_department_pair_scope(po_creator_where,po_creator_args,'',po_table=True)
+            creator_rows += c.execute('SELECT pr_creator_name FROM po_records WHERE '+' AND '.join(po_creator_where),po_creator_args).fetchall()
+            creator_names=normset([r[0] for r in creator_rows])
         creator_name=', '.join(creator_names) or 'Not available in source report'
         metadata={}
         for field in ('description',):
@@ -2196,14 +2307,16 @@ async def records_search_post(request: Request):
     f = payload.get('filters') or {}
     allowed={'business','plant','location','sourcing','step','tat','task_owner','pr_creator','storage_location','vertical','pr_prefix','scope'}
     kwargs={k:str(v or '') for k,v in f.items() if k in allowed}
-    auth_user = _AUTH_USER.get()
     # Department scope is enforced inside the query builder from the approved
     # Plant Code + Storage Location Code master; never hardcode a single plant here.
-    return records(q=q, sort_by=sort_by, limit=500000, offset=0, **kwargs)
+    return await run_in_threadpool(records, q=q, sort_by=sort_by, limit=500000, offset=0, **kwargs)
 
 @app.post('/api/movement/compare')
 async def movement_compare_post(request: Request):
     payload = await request.json()
+    return await run_in_threadpool(_movement_compare_from_payload, payload)
+
+def _movement_compare_from_payload(payload):
     from_date = payload.get('from_date')
     to_date = payload.get('to_date')
     pr_numbers = payload.get('pr_numbers') or []
@@ -2229,7 +2342,7 @@ async def movement_compare_post(request: Request):
             raise HTTPException(400, 'Comparison requires an earlier From date than To date')
         departments = payload.get('storage_locations') or payload.get('storage_location') or []
         auth_user = _AUTH_USER.get()
-        if auth_user and auth_user.get('role') == 'DEPARTMENT_USER':
+        if auth_user and auth_user.get('role') == 'USER_DEPARTMENT':
             departments = list((_AUTH_USER.get() or {}).get('storage_locations') or [])
         if isinstance(departments, str):
             departments = [x for x in re.split(r'[,;|]+', departments) if x.strip()]
@@ -2300,6 +2413,9 @@ def data_quality(business:str='',plant:str='',location:str='',sourcing:str='',st
     with db() as c:
         _ensure_supply_admin_tables(c)
         s=latest(c); where=['snapshot_id=?',_supply_creator_exclusion_sql(),"(LOWER(TRIM(COALESCE(step_name,''))) NOT LIKE '1.a verify pr details%' AND LOWER(TRIM(COALESCE(step_name,'')))<>'1a. verify pr details')"]; args=[s['id']]; where.append('1=1'+scope_sql(scope))
+        # Data-quality totals and exception rows must use the same approved
+        # department boundary as PR Search for USER_DEPARTMENT accounts.
+        _append_department_pair_scope(where,args,'')
         for v,col in [(business,'business'),(plant,'plant'),(location,'location'),(sourcing,'sourcing'),(step,'step_name'),(tat,'tat_status'),(task_owner,'task_owner'),(storage_location,'storage_location')]:
             add_filter(where,args,v,col)
         add_pr_prefix(where,args,pr_prefix)
@@ -2321,7 +2437,7 @@ def data_quality(business:str='',plant:str='',location:str='',sourcing:str='',st
                 'issue_rows':sum(x['count'] for x in items)}
 
 def _excel_safe(value):
-    """Normalize database text to legal, Excel-compatible XML cell content."""
+    """Normalize text and prevent report data from becoming spreadsheet formulas."""
     if value is None:
         return None
     if isinstance(value, (int, float, bool)):
@@ -2332,6 +2448,8 @@ def _excel_safe(value):
                    if ch in '\t\n\r' or ord(ch) >= 32)
     text = ''.join(ch for ch in text
                    if not (0xD800 <= ord(ch) <= 0xDFFF))
+    if re.match(r"^[\s]*[=+\-@]", text):
+        text = "'" + text
     return text[:32767]
 
 
@@ -2356,9 +2474,9 @@ def weekly_followup_xlsx(from_date:str|None=None,to_date:str|None=None,scope:str
     ws.merge_cells(start_row=1,start_column=1,end_row=1,end_column=len(headers))
     ws.cell(1,1,'JSW STEEL | PR-TO-PO WEEKLY FOLLOW-UP')
     ws.merge_cells(start_row=2,start_column=1,end_row=2,end_column=len(headers))
-    ws.cell(2,1,f"Comparison: {result.get('from_date','')} to {result.get('to_date','')}")
+    ws.cell(2,1,_excel_safe(f"Comparison: {result.get('from_date','')} to {result.get('to_date','')}"))
     ws.merge_cells(start_row=3,start_column=1,end_row=3,end_column=len(headers))
-    ws.cell(3,1,f"Selected Department(s): {selected_departments}")
+    ws.cell(3,1,_excel_safe(f"Selected Department(s): {selected_departments}"))
     ws.merge_cells(start_row=4,start_column=1,end_row=4,end_column=len(headers))
     ws.cell(4,1,f"PRs assessed: {len(result.get('items',[]))}")
     for col,heading in enumerate(headers,1):
@@ -2496,13 +2614,13 @@ def creator_report_xlsx(creator:str, pr_prefix:str='supply', scope:str='focus'):
           'business','plant','location','storage_location','current_stage','verticals','task_owners',
           'po_date','po_creators','project_id','rfq']
     def fill_sheet(sheet, rows, heading):
-        sheet.append([f'JSW STEEL | PR CREATOR REPORT — {creator}'])
-        sheet.append([heading+f' | Report rows: {len(rows)}'])
+        sheet.append([_excel_safe(f'JSW STEEL | PR CREATOR REPORT — {creator}')])
+        sheet.append([_excel_safe(heading+f' | Report rows: {len(rows)}')])
         sheet.append(headers)
         for item in rows:
             item=dict(item)
             item['report_status']='PO generated' if str(item.get('po_numbers') or '').strip() else 'Pending'
-            sheet.append([item.get(k,'') for k in keys])
+            sheet.append([_excel_safe(item.get(k,'')) for k in keys])
         navy='062B57'; blue='0866D9'; white='FFFFFF'
         sheet.merge_cells(start_row=1,start_column=1,end_row=1,end_column=len(headers))
         sheet['A1'].font=Font(bold=True,size=15,color=white); sheet['A1'].fill=PatternFill('solid',fgColor=navy)
@@ -2525,12 +2643,125 @@ def creator_report_xlsx(creator:str, pr_prefix:str='supply', scope:str='focus'):
         media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         headers={'Content-Disposition':f'attachment; filename="JSW_PR_Creator_Report_{safe}.xlsx"'})
 
+@app.get('/api/vertical-workload-export.xlsx')
+def vertical_workload_export_xlsx(q:str='',business:str='',plant:str='',location:str='',sourcing:str='',step:str='',tat:str='',task_owner:str='',pr_creator:str='',storage_location:str='',sort_by:str='tat_desc',pr_prefix:str='supply',scope:str='focus'):
+    """Export all ongoing PRs in CPT, GBS and COMMERCIAL, preserving applied dashboard filters."""
+    user = _AUTH_USER.get() or {}
+    if user.get('role') not in ('SUPER_ADMIN', 'ALL_DEPARTMENT', 'USER_DEPARTMENT'):
+        raise HTTPException(status_code=403, detail='You are not authorized to export the vertical workload.')
+    # records() applies the authenticated user's department boundary at query time.
+    # USER_DEPARTMENT therefore receives only rows belonging to assigned departments.
+
+    verticals = [('CPT', 'CPT'), ('GBS', 'GBS'), ('LB', 'COMMERCIAL')]
+    common = dict(q=q, business=business, plant=plant, location=location, sourcing=sourcing,
+                  step=step, tat=tat, task_owner=task_owner, pr_creator=pr_creator,
+                  storage_location=storage_location, sort_by=sort_by, limit=500000,
+                  offset=0, pr_prefix=pr_prefix, scope=scope)
+    rows_by_vertical = {}
+    for code, label in verticals:
+        result = records(vertical=code, **common)
+        rows_by_vertical[label] = result.get('rows', [])
+
+    headers = ['PR Number','PR Value (₹)','Procurement Vertical','PR Creator Name','Business','Plant','Location',
+               'Current Stage','Workflow Vertical','Task Owner(s)','PO Status','PO Number(s)','PO Date','PO Creator(s)',
+               'Department / Storage Location','Material Description','Project ID','RFQ','TAT Status','TAT Days']
+    keys = ['pr_number','pr_value','procurement_vertical','pr_creator_name','business','plant','location',
+            'current_stage','verticals','task_owners','po_status','po_numbers','po_date','po_creators',
+            'storage_location','description','project_id','rfq','tat_status','tat_days']
+    wb = Workbook()
+    all_ws = wb.active
+    all_ws.title = 'All Verticals'
+    navy, blue, white, grey = '062B57', '1769AA', 'FFFFFF', 'D8E2EC'
+
+    def add_sheet(ws, label, rows):
+        ws.append([f'JSW STEEL | VERTICAL WORKLOAD — {label}'])
+        ws.append([f'Ongoing PR workload | Rows: {len(rows)} | Generated: {date.today().strftime("%d-%b-%Y")}'])
+        ws.append(headers)
+        for item in rows:
+            item = dict(item)
+            po = str(item.get('po_numbers') or '').strip()
+            values = [_excel_safe(item.get(k, '')) for k in keys]
+            values[0] = str(values[0] or '')
+            values[8] = str(values[8] or '').replace('LB', 'COMMERCIAL')
+            values[10] = 'PO generated' if po else 'Pending'
+            raw_date = values[12]
+            if raw_date:
+                try:
+                    values[12] = datetime.datetime.fromisoformat(str(raw_date).replace('Z','+00:00')).date()
+                except Exception:
+                    try: values[12] = datetime.datetime.strptime(str(raw_date)[:10], '%Y-%m-%d').date()
+                    except Exception: pass
+            ws.append([_excel_safe(v) for v in values])
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
+        ws['A1'].font = Font(name='Aptos Display', bold=True, size=16, color=white)
+        ws['A1'].fill = PatternFill('solid', fgColor=navy)
+        ws['A1'].alignment = Alignment(vertical='center')
+        ws.row_dimensions[1].height = 32
+        ws['A2'].font = Font(bold=True, color=navy)
+        ws.row_dimensions[2].height = 22
+        for cell in ws[3]:
+            cell.font = Font(bold=True, color=white, size=10)
+            cell.fill = PatternFill('solid', fgColor=blue)
+            cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+        ws.row_dimensions[3].height = 34
+        widths = [17,18,22,27,23,11,15,38,22,30,16,22,16,24,28,52,18,18,16,12]
+        for i, width in enumerate(widths, 1): ws.column_dimensions[get_column_letter(i)].width = width
+        for row in ws.iter_rows(min_row=4):
+            for cell in row:
+                cell.font = Font(name='Aptos', size=10, color='243447')
+                cell.alignment = Alignment(vertical='center', wrap_text=True)
+                cell.border = Border(bottom=Side(style='hair', color=grey))
+            row[0].number_format = '@'
+            row[1].number_format = '₹#,##0.00'
+            row[12].number_format = 'dd-mm-yyyy'
+            row[19].number_format = '0'
+            ws.row_dimensions[row[0].row].height = 28
+        if ws.max_row >= 4: ws.auto_filter.ref = f'A3:T{ws.max_row}'
+        ws.freeze_panes = 'A4'
+        ws.sheet_view.showGridLines = False
+        ws.sheet_view.zoomScale = 85
+
+    combined = []
+    for label in ('CPT', 'GBS', 'COMMERCIAL'):
+        combined.extend(rows_by_vertical[label])
+    # Keep one PR per workbook sheet even if source workflow rows contain duplicates.
+    def unique_prs(rows):
+        seen, output = set(), []
+        for row in rows:
+            key = str(row.get('pr_number') or '').strip()
+            if key and key not in seen:
+                seen.add(key); output.append(row)
+        return output
+    combined = unique_prs(combined)
+    add_sheet(all_ws, 'ALL VERTICALS (CPT + GBS + COMMERCIAL)', combined)
+    for label in ('CPT', 'GBS', 'COMMERCIAL'):
+        add_sheet(wb.create_sheet(label), label, unique_prs(rows_by_vertical[label]))
+
+    bio = io.BytesIO(); wb.save(bio); payload = bio.getvalue()
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload), 'r') as package:
+            bad_member = package.testzip()
+            if bad_member: raise ValueError(f'Corrupt XLSX member: {bad_member}')
+        check = load_workbook(io.BytesIO(payload), read_only=True, data_only=False)
+        expected = ['All Verticals', 'CPT', 'GBS', 'COMMERCIAL']
+        if check.sheetnames != expected: raise ValueError('Vertical workload workbook is missing a required worksheet.')
+        check.close()
+    except Exception as exc:
+        raise HTTPException(500, f'Vertical workload Excel validation failed: {exc}')
+    return StreamingResponse(iter([payload]), media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        headers={'Content-Disposition':'attachment; filename="JSW_Vertical_Workload_CPT_GBS_COMMERCIAL.xlsx"'})
+
+
 @app.get('/api/vertical-owner-export.xlsx')
 def vertical_owner_export_xlsx(q:str='',business:str='',plant:str='',location:str='',sourcing:str='',step:str='',tat:str='',task_owner:str='',pr_creator:str='',storage_location:str='',vertical:str='',sort_by:str='tat_desc',pr_prefix:str='supply',scope:str='focus'):
-    """Export the selected Vertical & Owners drilldown for all-department roles only."""
+    """Export the selected Vertical & Owners drilldown for all three roles.
+
+    USER_DEPARTMENT exports remain restricted by records() to the user's
+    assigned department mapping; no cross-department data is returned.
+    """
     user = _AUTH_USER.get() or {}
-    if user.get('role') not in ('SUPER_ADMIN', 'VIEWER'):
-        raise HTTPException(status_code=403, detail='Excel export from Vertical & Owners is available only to Super Admin and All Department users.')
+    if user.get('role') not in ('SUPER_ADMIN', 'ALL_DEPARTMENT', 'USER_DEPARTMENT'):
+        raise HTTPException(status_code=403, detail='You are not authorized to export this workload.')
     return export_xlsx(q,business,plant,location,sourcing,step,tat,task_owner,pr_creator,storage_location,vertical,sort_by,pr_prefix,scope)
 
 
@@ -2643,13 +2874,19 @@ def export_csv(q:str='',business:str='',plant:str='',location:str='',sourcing:st
     out=io.StringIO(); cols=['pr_number','procurement_vertical','business','plant','location','sourcing','current_stage','task_owners','task_rows','tat_status','tat_days','total_days','pr_creator_name','project_owner','storage_location','description','verticals','pr_value','po_numbers','po_date','po_creators','project_id','rfq']
     w=csv.DictWriter(out,fieldnames=cols); w.writeheader()
     data=records(q,business,plant,location,sourcing,step,tat,task_owner,pr_creator,storage_location,vertical,sort_by,100000,0,pr_prefix,scope)
-    w.writerows(data['rows'])
+    for row in data['rows']:
+        w.writerow({key: _excel_safe(value) if isinstance(value, str) else value for key, value in row.items()})
     return StreamingResponse(iter([out.getvalue()]),media_type='text/csv',headers={'Content-Disposition':'attachment; filename=JSW_PR_PO_Master_Tracker.csv'})
 
 
-# -------------------- Local PO_Database folder ingestion --------------------
+# -------------------- SQL snapshot schema --------------------
 def _create_database_schema():
+    global _SCHEMA_READY
     with db() as c:
+        if os.getenv('JSW_DATABASE_BACKEND', 'sqlserver').strip().lower() == 'sqlserver':
+            schema = c.execute('SELECT SCHEMA_NAME() AS name').fetchone()
+            if not schema or str(schema['name']).casefold() != 'dbo':
+                raise RuntimeError('The configured SQL identity must use dbo as its default schema.')
         c.execute_script("""
         CREATE TABLE IF NOT EXISTS snapshot_runs(
           id INTEGER PRIMARY KEY AUTOINCREMENT, report_date TEXT NOT NULL UNIQUE,
@@ -2722,443 +2959,70 @@ def _create_database_schema():
                 c.execute(f"ALTER TABLE po_records ADD COLUMN {column} TEXT")
                 added_po_metadata=True
         if added_po_metadata:
-            # Existing PO rows cannot be backfilled from the prior local database because these fields
-            # were never stored. Re-read retained source workbooks once, preserving
-            # all other snapshot metadata and replacing only the same report-date rows.
+            # Existing PO rows cannot be backfilled because these fields were never stored.
+            # Invalidate the source signature so a subsequent standalone administrator-side importer run can replace that snapshot.
             c.execute("UPDATE snapshot_runs SET file_hash=NULL,file_size=NULL,file_mtime_ns=NULL")
         ensure_settings(c)
         load_department_mapping(c)
+        _ensure_supply_admin_tables(c)
+        _ensure_auth_sessions(c, prune_expired=True)
+        # Keep one session per employee even when simultaneous login requests
+        # race on separate SQL Server connections. Remove legacy duplicates
+        # before enforcing this invariant with a filtered unique index.
+        sessions=c.execute("SELECT token_hash,employee_key FROM auth_sessions WHERE employee_key IS NOT NULL ORDER BY created_at DESC,token_hash").fetchall()
+        seen_employees=set()
+        for session in sessions:
+            employee_key=str(session['employee_key'] or '').casefold()
+            if employee_key in seen_employees:
+                c.execute("DELETE FROM auth_sessions WHERE token_hash=?",(session['token_hash'],))
+            else:
+                seen_employees.add(employee_key)
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_sessions_employee_unique ON auth_sessions(employee_key) WHERE employee_key IS NOT NULL")
+        # Email is the login identity; reject ambiguous account resolution.
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_dashboard_users_email_unique ON dashboard_users(email) WHERE email IS NOT NULL AND email<>''")
+        # The product policy is one active Super Admin. Enforce it in SQL too,
+        # so two concurrent provisioning commands cannot create two admins.
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_dashboard_users_single_active_super_admin ON dashboard_users(role) WHERE active=1 AND role='SUPER_ADMIN'")
+    _SCHEMA_READY = True
 
 
-def _header_key(value):
-    return re.sub(r'[^a-z0-9]+','',str(value or '').strip().lower())
-
-def _excel_date(value):
-    if value in (None,'','-'): return None
-    if isinstance(value,(datetime.datetime,datetime.date)):
-        return value.date().isoformat() if isinstance(value,datetime.datetime) else value.isoformat()
-    text=str(value).strip()
-    for fmt in ('%m/%d/%Y','%d/%m/%Y','%Y-%m-%d','%m/%d/%y','%d-%m-%Y'):
-        try: return datetime.datetime.strptime(text,fmt).date().isoformat()
-        except ValueError: pass
-    return text
-
-def _excel_num(value):
-    if value in (None,'','-','NA','N/A'): return None
-    try: return float(str(value).replace(',','').replace('₹','').strip())
-    except Exception: return None
-
-def _cell_text(value):
-    if value is None: return None
-    text=str(value).strip()
-    return text if text not in ('','-','None','nan') else None
-
-def _rows_by_header(ws):
-    iterator=ws.iter_rows(values_only=True)
-    try: headers=next(iterator)
-    except StopIteration: return
-    from app.importer.schema_registry import ALIASES
-    keys=[ALIASES.get(_header_key(x), _header_key(x)) for x in headers]
-    for values in iterator:
-        if not any(v not in (None,'') for v in values): continue
-        yield {keys[i]:values[i] for i in range(min(len(keys),len(values))) if keys[i]}
-
-def _get(row,*keys):
-    for key in keys:
-        value=row.get(_header_key(key))
-        if value not in (None,''): return value
-    return None
-
-def _validate_report_headers(wb, path):
-    from app.importer.schema_registry import validate_workbook
-    headers = {}
-    for sheet_name in wb.sheetnames:
-        ws = wb[sheet_name]
-        try:
-            headers[sheet_name] = next(ws.iter_rows(min_row=1, max_row=1, values_only=True))
-        except StopIteration:
-            headers[sheet_name] = tuple()
-    try:
-        return validate_workbook(list(wb.sheetnames), headers)
-    except ValueError as exc:
-        raise ValueError(f"{path.name}: {exc}") from exc
-
-def _report_date(wb,path):
-    match=re.search(r'(\d{2})[_-](\d{2})[_-](\d{4})',path.stem)
-    if match:
-        try: return datetime.datetime.strptime('_'.join(match.groups()),'%d_%m_%Y').date().isoformat()
-        except ValueError: pass
-    if 'Summary' in wb.sheetnames:
-        ws=wb['Summary']
-        for row in ws.iter_rows(min_row=1,max_row=min(ws.max_row,5),min_col=1,max_col=3,values_only=True):
-            for value in row:
-                if isinstance(value,(datetime.datetime,datetime.date)):
-                    return value.date().isoformat() if isinstance(value,datetime.datetime) else value.isoformat()
-    return datetime.date.fromtimestamp(path.stat().st_mtime).isoformat()
-
-def _sha256_file(path):
-    digest=hashlib.sha256()
-    with open(path,'rb') as source:
-        for chunk in iter(lambda: source.read(1024*1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-class _CalamineSheetAdapter:
-    """Small openpyxl-compatible read-only adapter backed by Rust Calamine."""
-    def __init__(self, sheet):
-        self._sheet=sheet
-        self._rows=None
-    def iter_rows(self, min_row=1, max_row=None, min_col=1, max_col=None, values_only=False):
-        if max_row is not None and min_row == 1 and self._rows is None:
-            rows=self._sheet.to_python(skip_empty_area=False,nrows=max_row)
-        else:
-            if self._rows is None:
-                self._rows=self._sheet.to_python(skip_empty_area=False)
-            rows=self._rows
-        end=max_row if max_row is not None else len(rows)
-        for row_idx,row in enumerate(rows, start=1):
-            if row_idx < min_row:
-                continue
-            if row_idx > end:
-                break
-            left=max(0,min_col-1)
-            right=max_col if max_col is not None else len(row)
-            yield tuple(row[left:right])
-
-class _CalamineWorkbookAdapter:
-    def __init__(self, workbook):
-        self._workbook=workbook
-        self.sheetnames=list(workbook.sheet_names)
-        self._sheets={}
-    def __getitem__(self, name):
-        if name not in self._sheets:
-            self._sheets[name]=_CalamineSheetAdapter(self._workbook.get_sheet_by_name(name))
-        return self._sheets[name]
-    def close(self):
-        self._workbook.close()
-
-def _open_fast_workbook(path):
-    """Prefer Rust-backed Calamine; fall back to openpyxl if dependency unavailable."""
-    try:
-        from python_calamine import CalamineWorkbook
-        return _CalamineWorkbookAdapter(CalamineWorkbook.from_path(str(path))), 'calamine'
-    except ImportError:
-        from openpyxl import load_workbook as _load_workbook
-        return _load_workbook(path,read_only=True,data_only=True), 'openpyxl-fallback'
-
-def import_report_file(path):
-    path=Path(path)
-    if path.name.startswith('~$') or path.suffix.lower() not in ('.xlsx','.xlsm'):
-        return {'status':'ignored','file':path.name}
-    stat=path.stat(); file_size=stat.st_size; file_mtime_ns=stat.st_mtime_ns
-    filename_match=re.search(r'(\d{2})[_-](\d{2})[_-](\d{4})',path.stem)
-    quick_date=None; prior=None
-    if filename_match:
-        try:
-            quick_date=datetime.datetime.strptime('_'.join(filename_match.groups()),'%d_%m_%Y').date().isoformat()
-            with db() as quick_conn:
-                prior=quick_conn.execute('SELECT file_hash,file_name,imported_at,file_size,file_mtime_ns FROM snapshot_runs WHERE report_date=?',(quick_date,)).fetchone()
-            # Fast path for reports already checked by this version: no hashing or Excel read.
-            if prior and prior['file_size']==file_size and prior['file_mtime_ns']==file_mtime_ns:
-                return {'status':'unchanged','file':path.name,'report_date':quick_date}
-            # One-time migration for older databases without file stat metadata. If the
-            # same filename was imported after its current modified time, trust that
-            # committed snapshot and record the stat signature without re-reading Excel.
-            if prior and prior['file_name']==path.name and prior['imported_at']:
-                try:
-                    imported=datetime.datetime.fromisoformat(prior['imported_at']).timestamp()
-                    if imported >= stat.st_mtime - 1:
-                        with db() as update_conn:
-                            update_conn.execute('UPDATE snapshot_runs SET file_size=?,file_mtime_ns=? WHERE report_date=?',(file_size,file_mtime_ns,quick_date))
-                        return {'status':'unchanged','file':path.name,'report_date':quick_date,'fast_migrated':True}
-                except (ValueError,TypeError):
-                    pass
-        except ValueError:
-            pass
-    digest=_sha256_file(path)
-    if prior and prior['file_hash']==digest:
-        with db() as update_conn:
-            update_conn.execute('UPDATE snapshot_runs SET file_size=?,file_mtime_ns=? WHERE report_date=?',(file_size,file_mtime_ns,quick_date))
-        return {'status':'unchanged','file':path.name,'report_date':quick_date}
-    wb,reader_engine=_open_fast_workbook(path)
-    try:
-        sheet_map = _validate_report_headers(wb,path)
-        report_date=_report_date(wb,path)
-        pending=[]; pending_source_rows=0; pending_skipped_rows=0
-        for row in _rows_by_header(wb[sheet_map['pending']]):
-            pending_source_rows+=1
-            pr=_cell_text(_get(row,'PRNumber','PR Number'))
-            if not pr:
-                pending_skipped_rows+=1
-                continue
-            pending.append((
-                _cell_text(_get(row,'Flag')),_cell_text(_get(row,'Project ID')),_cell_text(_get(row,'RFQ')),
-                _cell_text(_get(row,'Sourcing Managed By')),_cell_text(_get(row,'Location')),
-                _cell_text(_get(row,'Business')),_cell_text(_get(row,'Plant')),
-                _cell_text(_get(row,'Step Name')),_cell_text(pr),_cell_text(_get(row,'Project Owner')),
-                _excel_date(_get(row,'Begin Date')),_excel_date(_get(row,'Task Start Date')),
-                _cell_text(_get(row,'TAT Status')),_cell_text(_get(row,'Task Owner')),
-                _cell_text(_get(row,'State')),_cell_text(_get(row,'REPORT')),
-                int(_excel_num(_get(row,'TAT Days')) or 0),int(_excel_num(_get(row,'Total Days')) or 0),
-                _cell_text(_get(row,'PR Creator')),_cell_text(_get(row,'PR Creator Name')),
-                _excel_num(_get(row,'PR Value')),_cell_text(_get(row,'Storage Location Code')),
-                _cell_text(_get(row,'Storage Location')),_cell_text(_get(row,'Aggregation Flag')),
-                _cell_text(_get(row,'Consolidation Flag')),_cell_text(_get(row,'Purchasing Group')),
-                _cell_text(_get(row,'PAC')),_cell_text(_get(row,'Material Group')),
-                _cell_text(_get(row,'Description')),_cell_text(_get(row,'PR Document Type'))
-            ))
-        po=[]; po_source_rows=0; po_skipped_rows=0
-        for row in _rows_by_header(wb[sheet_map['po']]):
-            po_source_rows+=1
-            pr=_cell_text(_get(row,'PRNumber','PR Number'))
-            if not pr:
-                po_skipped_rows+=1
-                continue
-            po.append((
-                _cell_text(_get(row,'Flag')),_cell_text(_get(row,'Project ID')),_cell_text(_get(row,'RFQ')),
-                _cell_text(_get(row,'Sourcing Managed By')),_cell_text(_get(row,'Location')),
-                _cell_text(_get(row,'Business')),_cell_text(_get(row,'Plant')),_cell_text(pr),
-                _cell_text(_get(row,'PR Creator')),_cell_text(_get(row,'PR Creator Name')),
-                _excel_num(_get(row,'PR Value')),_cell_text(_get(row,'Aggregation Flag')),
-                _cell_text(_get(row,'Consolidation Flag')),_excel_date(_get(row,'Project Start Date')),
-                _cell_text(_get(row,'State')),_cell_text(_get(row,'PO Number')),
-                _cell_text(_get(row,'PO Creator ID')),_cell_text(_get(row,'PO Creator')),
-                _excel_date(_get(row,'PO Date')),_cell_text(_get(row,'GBS PO FLAG')),
-                _cell_text(_get(row,'REPORT')),int(_excel_num(_get(row,'PO Count')) or 0),
-                _cell_text(_get(row,'Purchasing Group')),_cell_text(_get(row,'PAC')),
-                _cell_text(_get(row,'Material Group')),_cell_text(_get(row,'Description')),
-                _cell_text(_get(row,'PR Document Type'))
-            ))
-        nfa=[]; nfa_source_rows=0; nfa_skipped_rows=0
-        if 'nfa' in sheet_map:
-            for row in _rows_by_header(wb[sheet_map['nfa']]):
-                nfa_source_rows+=1
-                pr=_cell_text(_get(row,'PRNumber','PR Number'))
-                if pr:
-                    nfa.append((pr,_cell_text(_get(row,'Project ID')),_cell_text(_get(row,'Status')),
-                        _cell_text(_get(row,'Task Name')),_cell_text(_get(row,'Task Owner')),
-                        _excel_num(_get(row,'PR Value')),_cell_text(_get(row,'PO Number')),
-                        json.dumps({k:str(v) for k,v in row.items()},ensure_ascii=False)))
-                else:
-                    nfa_skipped_rows+=1
-    finally:
-        wb.close()
-    final_stat=path.stat()
-    if final_stat.st_size!=file_size or final_stat.st_mtime_ns!=file_mtime_ns:
-        raise RuntimeError(f"{path.name}: file changed while being imported; close the workbook and retry")
+def verify_database_schema():
+    """Check required tables without performing DDL; safe for runtime identities."""
+    global _SCHEMA_READY
+    required = (
+        'snapshot_runs', 'pending_tasks', 'po_records', 'nfa_denied_cases',
+        'dashboard_config', 'app_meta', 'config_audit_log', 'auth_sessions',
+        'dashboard_users', 'supply_creator_master', 'department_storage_master',
+    )
     with db() as c:
-        old=c.execute('SELECT id,file_hash FROM snapshot_runs WHERE report_date=?',(report_date,)).fetchone()
-        if old and old['file_hash']==digest:
-            return {'status':'unchanged','file':path.name,'report_date':report_date,
-                    'pending_rows':len(pending),'po_rows':len(po)}
-        if old:
-            sid=old['id']
-            for table in ('pending_tasks','po_records','nfa_denied_cases'):
-                c.execute(f'DELETE FROM {table} WHERE snapshot_id=?',(sid,))
-            c.execute('UPDATE snapshot_runs SET file_name=?,imported_at=?,pending_rows=?,po_rows=?,nfa_rows=?,file_hash=?,file_size=?,file_mtime_ns=?,pending_source_rows=?,pending_skipped_rows=?,po_source_rows=?,po_skipped_rows=?,nfa_source_rows=?,nfa_skipped_rows=? WHERE id=?',
-                (path.name,datetime.datetime.now().isoformat(timespec='seconds'),len(pending),len(po),len(nfa),digest,file_size,file_mtime_ns,pending_source_rows,pending_skipped_rows,po_source_rows,po_skipped_rows,nfa_source_rows,nfa_skipped_rows,sid))
-        else:
-            cur=c.execute('INSERT INTO snapshot_runs(report_date,file_name,imported_at,pending_rows,po_rows,nfa_rows,file_hash,file_size,file_mtime_ns,pending_source_rows,pending_skipped_rows,po_source_rows,po_skipped_rows,nfa_source_rows,nfa_skipped_rows) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                (report_date,path.name,datetime.datetime.now().isoformat(timespec='seconds'),len(pending),len(po),len(nfa),digest,file_size,file_mtime_ns,pending_source_rows,pending_skipped_rows,po_source_rows,po_skipped_rows,nfa_source_rows,nfa_skipped_rows))
-            sid=cur.lastrowid
-        c.executemany("""INSERT INTO pending_tasks(flag,project_id,rfq,sourcing,location,business,plant,step_name,pr_number,
-          project_owner,begin_date,task_start_date,tat_status,task_owner,state,report,tat_days,total_days,pr_creator,
-          pr_creator_name,pr_value,storage_location_code,storage_location,aggregation_flag,consolidation_flag,purchasing_group,
-          pac,material_group,description,pr_document_type,snapshot_id)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",[tuple(row)+(sid,) for row in pending])
-        c.executemany("""INSERT INTO po_records(flag,project_id,rfq,sourcing,location,business,plant,pr_number,pr_creator,
-          pr_creator_name,pr_value,aggregation_flag,consolidation_flag,project_start_date,state,po_number,po_creator_id,
-          po_creator,po_date,gbs_po_flag,report,po_count,purchasing_group,pac,material_group,description,pr_document_type,snapshot_id)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",[tuple(row)+(sid,) for row in po])
-        c.executemany("""INSERT INTO nfa_denied_cases(pr_number,project_id,status,task_name,task_owner,pr_value,po_number,raw_json,snapshot_id)
-          VALUES(?,?,?,?,?,?,?,?,?)""",[tuple(row)+(sid,) for row in nfa])
-        ensure_app_meta(c)
-        current_rev=c.execute("SELECT meta_value FROM app_meta WHERE meta_key='data_revision'").fetchone()
-        next_rev=int(current_rev[0] if current_rev else 0)+1
-        c.execute("INSERT INTO app_meta(meta_key,meta_value) VALUES('data_revision',?) ON CONFLICT(meta_key) DO UPDATE SET meta_value=excluded.meta_value",(str(next_rev),))
-        c.commit()
-    return {'status':'imported','file':path.name,'report_date':report_date,'reader':reader_engine,
-            'pending_rows':len(pending),'pending_source_rows':pending_source_rows,'pending_skipped_rows':pending_skipped_rows,
-            'po_rows':len(po),'po_source_rows':po_source_rows,'po_skipped_rows':po_skipped_rows,
-            'nfa_rows':len(nfa),'nfa_source_rows':nfa_source_rows,'nfa_skipped_rows':nfa_skipped_rows}
-
-
-
-# -------------------- Rolling 30-day database retention --------------------
-RETENTION_DAYS = max(1, int(os.environ.get('JSW_DATA_RETENTION_DAYS', '30')))
-
-def apply_rolling_data_retention(reference_date=None):
-    """Keep the latest live snapshot plus snapshots from the rolling retention window.
-
-    Child rows are removed before snapshot metadata. The newest snapshot is always
-    preserved as the current-state baseline, even if the next Ariba report is late.
-    """
-    today = reference_date or datetime.date.today()
-    cutoff = (today - datetime.timedelta(days=RETENTION_DAYS - 1)).isoformat()
-    with db() as c:
-        newest = c.execute(
-            "SELECT id FROM snapshot_runs ORDER BY report_date DESC, id DESC LIMIT 1"
-        ).fetchone()
-        newest_id = newest['id'] if newest else None
-        old_rows = c.execute(
-            "SELECT id FROM snapshot_runs WHERE report_date < ? AND (? IS NULL OR id <> ?)",
-            (cutoff, newest_id, newest_id)
-        ).fetchall()
-        old_ids = [int(row['id']) for row in old_rows]
-        if not old_ids:
-            return {'cutoff_date': cutoff, 'deleted_snapshots': 0,
-                    'deleted_pending_rows': 0, 'deleted_po_rows': 0,
-                    'deleted_nfa_rows': 0}
-        placeholders = ','.join('?' for _ in old_ids)
-        counts = {}
-        for table in ('pending_tasks', 'po_records', 'nfa_denied_cases'):
-            cur = c.execute(
-                f"DELETE FROM {table} WHERE snapshot_id IN ({placeholders})",
-                old_ids
+        for table in required:
+            c.execute(f'SELECT 1 FROM {table} WHERE 1=0')
+        if os.getenv('JSW_DATABASE_BACKEND', 'sqlserver').strip().lower() == 'sqlserver':
+            required_unique_indexes = (
+                ('dbo.auth_sessions', 'idx_auth_sessions_employee_unique'),
+                ('dbo.dashboard_users', 'idx_dashboard_users_email_unique'),
+                ('dbo.dashboard_users', 'idx_dashboard_users_single_active_super_admin'),
             )
-            counts[table] = max(0, cur.rowcount)
-        cur = c.execute(
-            f"DELETE FROM snapshot_runs WHERE id IN ({placeholders})", old_ids
-        )
-        return {'cutoff_date': cutoff, 'deleted_snapshots': max(0, cur.rowcount),
-                'deleted_pending_rows': counts.get('pending_tasks', 0),
-                'deleted_po_rows': counts.get('po_records', 0),
-                'deleted_nfa_rows': counts.get('nfa_denied_cases', 0)}
+            for table, index in required_unique_indexes:
+                found = c.execute(
+                    "SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(?) AND name=? AND is_unique=1 AND has_filter=1",
+                    (table, index),
+                ).fetchone()
+                if not found:
+                    raise RuntimeError(f'Required concurrency constraint is missing: {index}.')
+    _SCHEMA_READY = True
 
-def scan_po_database_folder():
-    """Import every Ariba workbook, parsing up to two independent files concurrently.
-
-    Same-report-date files are kept sequential to preserve the existing
-    'later modified file wins' replacement rule. SQL Server transactions protect
-    by transactions and busy_timeout; snapshots are retained for the rolling 30-day window.
-    """
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-    ARIBA_SOURCE_DIR.mkdir(parents=True,exist_ok=True)
-    candidates=[]
-    for path in ARIBA_SOURCE_DIR.rglob('*'):
-        if not path.is_file() or path.name.startswith('~$'):
-            continue
-        if path.resolve()==DB.resolve() or path.suffix.lower() not in ('.xlsx','.xlsm'):
-            continue
-        try:
-            stat=path.stat()
-            # Ignore workbooks modified in the last 15 seconds; they may still be copying.
-            # The next scheduled scan will pick them up after they settle.
-            if stat.st_mtime > datetime.datetime.now().timestamp() - 15:
-                continue
-            match=re.search(r'(\d{2})[_-](\d{2})[_-](\d{4})',path.stem)
-            try:
-                report_day=(datetime.datetime.strptime('_'.join(match.groups()),'%d_%m_%Y').date()
-                            if match else datetime.date.fromtimestamp(stat.st_mtime))
-            except ValueError:
-                report_day=datetime.date.fromtimestamp(stat.st_mtime)
-            retention_cutoff = datetime.date.today() - datetime.timedelta(days=RETENTION_DAYS - 1)
-            if report_day < retention_cutoff:
-                continue
-            candidates.append((report_day,stat.st_mtime,path))
-        except OSError:
-            continue
-    candidates.sort(key=lambda item:(item[0],item[1],item[2].name.casefold()))
-    results=[]
-    duplicate_dates=len({x[0] for x in candidates}) != len(candidates)
-    workers=1 if duplicate_dates else min(2,max(1,len(candidates)))
-    with _import_lock:
-        _import_state.update({'total_files':len(candidates),'completed_files':0,
-                              'current_file':None,'current_file_started_at':None,
-                              'last_file_status':None,'worker_count':workers})
-    def run_one(path):
-        try:
-            result=import_report_file(path)
-            result['relative_path']=str(path.relative_to(ARIBA_SOURCE_DIR))
-        except Exception as exc:
-            result={'status':'error','file':path.name,
-                    'relative_path':str(path.relative_to(ARIBA_SOURCE_DIR)),'reason':str(exc)}
-        return result
-    if workers == 1:
-        for index,(_,__,path) in enumerate(candidates,1):
-            with _import_lock:
-                _import_state.update({'completed_files':index-1,'current_file':path.name,
-                                      'current_file_started_at':datetime.datetime.now().isoformat(timespec='seconds')})
-            result=run_one(path); results.append(result)
-            with _import_lock:
-                _import_state.update({'completed_files':index,'last_file_status':{
-                    'file':path.name,'status':result.get('status'),
-                    'report_date':result.get('report_date'),'reason':result.get('reason')
-                }})
-    else:
-        with ThreadPoolExecutor(max_workers=workers,thread_name_prefix='ariba-xlsx') as pool:
-            futures={}
-            for _,__,path in candidates:
-                future=pool.submit(run_one,path)
-                futures[future]=path
-            with _import_lock:
-                _import_state.update({'current_file':f'{workers} reports processing concurrently',
-                                      'current_file_started_at':datetime.datetime.now().isoformat(timespec='seconds')})
-            for index,future in enumerate(as_completed(futures),1):
-                path=futures[future]
-                result=future.result()
-                results.append(result)
-                with _import_lock:
-                    _import_state.update({'completed_files':index,'last_file_status':{
-                        'file':path.name,'status':result.get('status'),
-                        'report_date':result.get('report_date'),'reason':result.get('reason')
-                    }})
-    # Keep only the rolling retention window in snapshot history. The latest
-    # committed snapshot is preserved as the live baseline if a daily report is late.
-    retention_result = apply_rolling_data_retention()
-    # Present status in report-date order, independent of completion order.
-    results.sort(key=lambda x:(x.get('report_date') or '',x.get('file') or ''))
-    with _import_lock:
-        _import_state.update({'current_file':None,'current_file_started_at':None})
-    return results
-
-def _background_import_scan():
-    global _import_state
-    with _import_lock:
-        _import_state.update({'running':True,'started_at':datetime.datetime.now().isoformat(timespec='seconds'),'finished_at':None,'results':[],'error':None,'total_files':0,'completed_files':0,'current_file':None,'current_file_started_at':None,'last_file_status':None,'worker_count':1})
-    try:
-        results=scan_po_database_folder()
-        error=None
-    except Exception as exc:
-        results=[]; error=str(exc)
-    with _import_lock:
-        _import_state.update({'running':False,'finished_at':datetime.datetime.now().isoformat(timespec='seconds'),'results':results,'error':error,'last_scan':datetime.datetime.now().isoformat(timespec='seconds')})
-
-def _start_background_import_scan():
-    global _import_thread
-    with _import_lock:
-        if _import_thread is not None and _import_thread.is_alive():
-            return False
-        _import_state.update({'running':True,'started_at':datetime.datetime.now().isoformat(timespec='seconds'),'finished_at':None,'results':[],'error':None,'total_files':0,'completed_files':0,'current_file':None,'current_file_started_at':None,'last_file_status':None,'worker_count':1})
-        _import_thread=threading.Thread(target=_background_import_scan,name='po-report-import',daemon=True)
-        _import_thread.start()
-        return True
-
-def _auto_scan_loop():
-    """Discover new/changed Ariba workbooks without requiring an admin browser."""
-    while not _AUTO_SCAN_STOP.wait(_AUTO_SCAN_INTERVAL):
-        try:
-            _start_background_import_scan()
-        except Exception as exc:
-            with _import_lock:
-                _import_state.update({'error':f'Automatic folder scan could not start: {exc}'})
-
-def _start_auto_scan_scheduler():
-    global _AUTO_SCAN_THREAD
-    if _AUTO_SCAN_THREAD is not None and _AUTO_SCAN_THREAD.is_alive():
-        return
-    _AUTO_SCAN_STOP.clear()
-    _AUTO_SCAN_THREAD=threading.Thread(target=_auto_scan_loop,name='ariba-folder-auto-monitor',daemon=True)
-    _AUTO_SCAN_THREAD.start()
 
 @app.on_event('startup')
-def startup_database_and_import():
-    # Initial import plus recurring scans; neither depends on an admin login.
-    _create_database_schema()
-    apply_rolling_data_retention()
-    if os.environ.get('JSW_RUN_IMPORT_WORKER','1').strip().lower() in ('1','true','yes','on'):
-        _start_background_import_scan()
-        _start_auto_scan_scheduler()
+def startup_database_schema():
+    # The IT initializer creates schema. Web startup verifies it without DDL.
+    if (os.getenv('JSW_ENVIRONMENT', 'local').strip().lower() == 'production' and
+            os.getenv('JSW_COOKIE_SECURE', '1').strip().lower() not in {'1', 'true', 'yes', 'on'}):
+        raise RuntimeError('Production startup requires JSW_COOKIE_SECURE=1.')
+    try:
+        verify_database_schema()
+    except Exception as exc:
+        raise RuntimeError('SQL schema is missing or incomplete. Run initialize_sql_schema.py using the configured .env connection first.') from exc
 
 @app.get('/api/config-status')
 def config_status():
@@ -3188,69 +3052,20 @@ def config_audit(limit:int=100):
         ).fetchall()
         return {'items':[dict(r) for r in rows]}
 
-@app.get('/api/import-status')
-def import_status():
-    # Department users receive only safe publication metadata, never global
-    # import diagnostics, filenames, or company-wide row counts. The dashboard
-    # needs the committed snapshot ID/time to detect a completed shared refresh.
-    auth_user = _AUTH_USER.get()
-    if auth_user and auth_user.get('role') == 'DEPARTMENT_USER':
-        with _import_lock:
-            running=bool(_import_state.get('running'))
-            last_scan=_import_state.get('last_scan')
-            started_at=_import_state.get('started_at')
-            finished_at=_import_state.get('finished_at')
-        latest_date=None
-        latest_imported_at=None
-        latest_snapshot_id=None
-        public_snapshots=[]
-        try:
-            with db() as c:
-                row=c.execute(
-                    'SELECT id,report_date,imported_at FROM snapshot_runs '
-                    'ORDER BY report_date DESC,id DESC LIMIT 1'
-                ).fetchone()
-                if row:
-                    latest_snapshot_id=row['id']
-                    latest_date=row['report_date']
-                    latest_imported_at=row['imported_at']
-                public_snapshots=[dict(r) for r in c.execute(
-                    'SELECT id,report_date FROM snapshot_runs ORDER BY report_date'
-                )]
-        except Exception:
-            # Status polling should not break access to already committed data.
-            pass
-        return {
-            'running':running,
-            'auto_scan_enabled':True,
-            'scan_interval_seconds':_AUTO_SCAN_INTERVAL,
-            'last_scan':last_scan,
-            'started_at':started_at,
-            'finished_at':finished_at,
-            'latest_report_date':latest_date,
-            'latest_imported_at':latest_imported_at,
-            'latest_snapshot_id':latest_snapshot_id,
-            'snapshots':public_snapshots,
-        }
-    # Read-only status endpoint: must never trigger a folder scan or Excel import.
-    with _import_lock: state=dict(_import_state)
-    latest_date=None; snapshots=[]
-    try:
-        with db() as c:
-            row=c.execute('SELECT id,report_date,imported_at FROM snapshot_runs ORDER BY report_date DESC,id DESC LIMIT 1').fetchone()
-            latest_date=row['report_date'] if row else None
-            latest_imported_at=row['imported_at'] if row else None
-            latest_snapshot_id=row['id'] if row else None
+@app.get('/api/snapshot-status')
+def snapshot_status():
+    auth_user = _AUTH_USER.get() or {}
+    with db() as c:
+        row=c.execute('SELECT id,report_date,imported_at FROM snapshot_runs ORDER BY report_date DESC,id DESC LIMIT 1').fetchone()
+        if auth_user.get('role') == 'SUPER_ADMIN':
             snapshots=[dict(r) for r in c.execute('SELECT report_date,file_name,imported_at,pending_rows,po_rows,nfa_rows,pending_source_rows,pending_skipped_rows,po_source_rows,po_skipped_rows,nfa_source_rows,nfa_skipped_rows FROM snapshot_runs ORDER BY report_date')]
-    except Exception as exc:
-        state['error']=str(exc)
-    return {'data_folder':str(DATA_DIR),'ariba_source_folder':str(ARIBA_SOURCE_DIR),'database':'Microsoft SQL Server (central)','latest_report_date':latest_date,'latest_imported_at':latest_imported_at if 'latest_imported_at' in locals() else None,'latest_snapshot_id':latest_snapshot_id if 'latest_snapshot_id' in locals() else None,'snapshots':snapshots,'auto_scan_enabled':True,'scan_interval_seconds':_AUTO_SCAN_INTERVAL,**state}
-
-@app.post('/api/import-now')
-def import_now():
-    started=_start_background_import_scan()
-    with _import_lock: state=dict(_import_state)
-    return {'started':started,'running':state.get('running'),'message':'Import scan started' if started else 'Import scan already running'}
+        else:
+            snapshots=[dict(r) for r in c.execute('SELECT id,report_date FROM snapshot_runs ORDER BY report_date')]
+    return {'database':'Microsoft SQL Server (central)',
+            'latest_report_date':row['report_date'] if row else None,
+            'latest_imported_at':row['imported_at'] if row else None,
+            'latest_snapshot_id':row['id'] if row else None,
+            'snapshots':snapshots}
 
 
 # -------------------- Supply Administration Centre (interim) --------------------
@@ -3260,30 +3075,33 @@ SUPPLY_PLANT_MASTER = {
 }
 
 def _ensure_supply_admin_tables(c):
-    ensure_department_master(c)
-    c.execute("""CREATE TABLE IF NOT EXISTS supply_creator_master(
-        creator_name TEXT PRIMARY KEY COLLATE NOCASE,
-        status TEXT NOT NULL DEFAULT 'ACTIVE',
-        source TEXT NOT NULL DEFAULT 'MANUAL',
-        first_seen TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-    )""")
-    c.execute("""CREATE TABLE IF NOT EXISTS dashboard_users(
-        employee_id TEXT PRIMARY KEY,
-        display_name TEXT NOT NULL DEFAULT '',
-        role TEXT NOT NULL,
-        department TEXT NOT NULL DEFAULT '',
-        plant_codes_json TEXT NOT NULL DEFAULT '[]',
-        active INTEGER NOT NULL DEFAULT 1,
-        updated_at TEXT NOT NULL,
-        email TEXT NOT NULL DEFAULT ''
-    )""")
-    # Backward-compatible migration for databases created before email-based
-    # employee identity was added to the administration centre.
-    user_cols=c.columns('dashboard_users')
-    if 'email' not in user_cols:
-        c.execute("ALTER TABLE dashboard_users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
-    c.execute("CREATE INDEX IF NOT EXISTS idx_dashboard_users_email ON dashboard_users(LOWER(email))")
+    _ensure_department_master(c)
+    if not _SCHEMA_READY:
+        c.execute("""CREATE TABLE IF NOT EXISTS supply_creator_master(
+            creator_name TEXT PRIMARY KEY COLLATE NOCASE,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            source TEXT NOT NULL DEFAULT 'MANUAL',
+            first_seen TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS dashboard_users(
+            employee_id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL DEFAULT '',
+            role TEXT NOT NULL,
+            department TEXT NOT NULL DEFAULT '',
+            plant_codes_json TEXT NOT NULL DEFAULT '[]',
+            active INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL,
+            email TEXT NOT NULL DEFAULT ''
+        )""")
+        user_cols=c.columns('dashboard_users')
+        if 'email' not in user_cols:
+            c.execute("ALTER TABLE dashboard_users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_dashboard_users_email ON dashboard_users(LOWER(email))")
+        # Migrate legacy role values in-place. Existing accounts retain their
+        # identity, department, plant scope, active state and email.
+        c.execute("UPDATE dashboard_users SET role='ALL_DEPARTMENT' WHERE UPPER(TRIM(role))='VIEWER'")
+        c.execute("UPDATE dashboard_users SET role='USER_DEPARTMENT' WHERE UPPER(TRIM(role))='DEPARTMENT_USER'")
 
 def _supply_creator_exclusion_sql(alias='pending_tasks.'):
     """Exclude PRs when an inactive creator is either the original creator or
@@ -3374,7 +3192,7 @@ def _refresh_supply_creator_discovery(c, force=False):
           AND creator IS NOT NULL AND creator<>''
           AND LOWER(creator) NOT IN ('-','na','n/a','none','null','nan','not specified','not available')""",
             (snapshot_id,snapshot_id,*SUPPLY_PLANT_MASTER.keys())).fetchall()
-        ensure_department_master(c)
+        _ensure_department_master(c)
         for rr in rows:
             creator=str(rr['creator'] or '').strip()
             if not creator or creator.isdigit(): continue
@@ -3474,19 +3292,19 @@ async def admin_save_user(request: Request):
     require_super_admin()
     p=await request.json()
     email=str(p.get('email','')).strip().lower()
-    role=str(p.get('role','')).upper()
+    role=normalize_role(p.get('role',''))
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email): raise HTTPException(400,'Enter a valid JSW company email ID.')
-    if role not in ('DEPARTMENT_USER','VIEWER'): raise HTTPException(400,'Employee access supports only USER DEPARTMENT and ALL DEPARTMENT. The single SUPER ADMIN is provisioned separately.')
+    if role not in ('USER_DEPARTMENT','ALL_DEPARTMENT'): raise HTTPException(400,'Employee access supports only USER DEPARTMENT and ALL DEPARTMENT. The single SUPER ADMIN is provisioned separately.')
     # Employee access is department-based, not individually plant-assigned.
     plants=list(SUPPLY_PLANT_MASTER)
     department=str(p.get('department','')).strip()
-    if role=='DEPARTMENT_USER' and not department: raise HTTPException(400,'Department User requires a department.')
-    if role=='DEPARTMENT_USER':
+    if role=='USER_DEPARTMENT' and not department: raise HTTPException(400,'Department User requires a department.')
+    if role=='USER_DEPARTMENT':
         with db() as master_conn:
-            ensure_department_master(master_conn)
+            _ensure_department_master(master_conn)
             approved={str(r[0]).strip().casefold() for r in master_conn.execute("SELECT DISTINCT department FROM department_storage_master WHERE mapping_status='CONFIRMED'")}
         if department.casefold() not in approved: raise HTTPException(400,'Select a department from the approved Supply department master.')
-    if role=='VIEWER': department=''
+    if role=='ALL_DEPARTMENT': department=''
     # Both employee roles cover all configured plants; department users are
     # constrained by their approved department mapping at query time.
     now=datetime.datetime.now().isoformat(timespec='seconds')
@@ -3514,15 +3332,15 @@ def admin_deactivate_user(employee_id: str):
     require_super_admin()
     with db() as c:
         _ensure_supply_admin_tables(c)
-        target=c.execute("SELECT role FROM dashboard_users WHERE employee_id=? OR LOWER(TRIM(email))=LOWER(?) LIMIT 1",(employee_id,employee_id)).fetchone()
+        target=c.execute("SELECT employee_id,email,role FROM dashboard_users WHERE employee_id=? OR LOWER(TRIM(email))=LOWER(?) LIMIT 1",(employee_id,employee_id)).fetchone()
         if target and str(target['role']).upper()=='SUPER_ADMIN':
             raise HTTPException(400,'The primary Super Admin cannot be deactivated from Employee Access Management.')
         c.execute("UPDATE dashboard_users SET active=0,updated_at=? WHERE employee_id=? OR LOWER(TRIM(email))=LOWER(?)",(datetime.datetime.now().isoformat(timespec='seconds'),employee_id,employee_id))
         _ensure_auth_sessions(c)
-        c.execute("DELETE FROM auth_sessions WHERE LOWER(TRIM(employee_key))=LOWER(?)", (employee_id,))
-        # Also revoke sessions whose employee key was the email address.
-        c.execute("DELETE FROM auth_sessions WHERE LOWER(TRIM(employee_key)) IN (SELECT LOWER(TRIM(email)) FROM dashboard_users WHERE LOWER(TRIM(employee_id))=LOWER(?) OR LOWER(TRIM(email))=LOWER(?))", (employee_id,employee_id))
-        _admin_audit(c,'DASHBOARD_USER_DEACTIVATED',{'email':employee_id}); c.commit()
+        if target:
+            c.execute("DELETE FROM auth_sessions WHERE LOWER(TRIM(employee_key)) IN (LOWER(?),LOWER(?))",
+                      (target['employee_id'],target['email']))
+        _admin_audit(c,'DASHBOARD_USER_DEACTIVATED',{'email':target['email'] if target else employee_id}); c.commit()
     return {"saved":True,"session_revoked":True}
 
 @app.get('/api/admin/audit')

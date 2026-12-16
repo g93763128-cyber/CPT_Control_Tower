@@ -16,10 +16,6 @@ MISSING_CREATOR_VALUE = "-"
 class Settings:
     data_dir: Path
     log_dir: Path
-    import_worker_enabled: bool
-    auto_scan_interval_seconds: int
-    retention_days: int
-    max_import_workers: int
     environment: str
     ldap_enabled: bool
     ldap_host: str | None
@@ -36,10 +32,6 @@ class Settings:
         return cls(
             data_dir=root,
             log_dir=log_dir,
-            import_worker_enabled=os.getenv("JSW_RUN_IMPORT_WORKER", "1").lower() in {"1", "true", "yes", "on"},
-            auto_scan_interval_seconds=max(60, int(os.getenv("JSW_AUTO_SCAN_INTERVAL_SECONDS", "120"))),
-            retention_days=max(1, int(os.getenv("JSW_DATA_RETENTION_DAYS", "30"))),
-            max_import_workers=max(1, min(4, int(os.getenv("JSW_MAX_IMPORT_WORKERS", "2")))),
             environment=os.getenv("JSW_ENVIRONMENT", "local").strip().lower(),
             ldap_enabled=os.getenv("JSW_LDAP_ENABLED", "0").lower() in {"1", "true", "yes", "on"},
             ldap_host=os.getenv("JSW_LDAP_HOST") or None,

@@ -19,22 +19,23 @@ def read_master():
     return payload
 
 
-def ensure_department_master(conn):
+def ensure_department_master(conn, *, create_schema=True):
     payload = read_master()
-    conn.execute('''CREATE TABLE IF NOT EXISTS department_storage_master (
-        plant_code TEXT NOT NULL,
-        storage_location_code TEXT NOT NULL,
-        storage_location_name TEXT NOT NULL DEFAULT '',
-        department TEXT NOT NULL,
-        location_name TEXT NOT NULL DEFAULT '',
-        supply_pending_rows INTEGER NOT NULL DEFAULT 0,
-        mapping_status TEXT NOT NULL DEFAULT 'CONFIRMED',
-        reviewer_comments TEXT NOT NULL DEFAULT '',
-        master_version TEXT NOT NULL,
-        PRIMARY KEY (plant_code, storage_location_code)
-    )''')
-    conn.execute('CREATE INDEX IF NOT EXISTS idx_department_storage_department ON department_storage_master(department)')
-    conn.execute('CREATE INDEX IF NOT EXISTS idx_department_storage_code ON department_storage_master(plant_code, storage_location_code)')
+    if create_schema:
+        conn.execute('''CREATE TABLE IF NOT EXISTS department_storage_master (
+            plant_code TEXT NOT NULL,
+            storage_location_code TEXT NOT NULL,
+            storage_location_name TEXT NOT NULL DEFAULT '',
+            department TEXT NOT NULL,
+            location_name TEXT NOT NULL DEFAULT '',
+            supply_pending_rows INTEGER NOT NULL DEFAULT 0,
+            mapping_status TEXT NOT NULL DEFAULT 'CONFIRMED',
+            reviewer_comments TEXT NOT NULL DEFAULT '',
+            master_version TEXT NOT NULL,
+            PRIMARY KEY (plant_code, storage_location_code)
+        )''')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_department_storage_department ON department_storage_master(department)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_department_storage_code ON department_storage_master(plant_code, storage_location_code)')
     for r in payload['records']:
         conn.execute('''INSERT INTO department_storage_master
             (plant_code,storage_location_code,storage_location_name,department,location_name,

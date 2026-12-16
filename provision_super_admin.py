@@ -23,7 +23,11 @@ def main() -> int:
     except ImportError:
         pass
     parser = argparse.ArgumentParser(description="Provision the initial JSW Control Tower Super Admin in SQL Server.")
-    parser.add_argument("--email", required=True, help="Registered JSW AD email for the initial Super Admin.")
+    parser.add_argument(
+        "--email",
+        default="gourav.kulaste@jsw.in",
+        help="Registered JSW AD email for the initial Super Admin (default: gourav.kulaste@jsw.in).",
+    )
     args = parser.parse_args()
     email = args.email.strip().lower()
     if not email or "@" not in email or any(ch.isspace() for ch in email):
@@ -31,22 +35,11 @@ def main() -> int:
         return 2
 
     try:
+        from app.legacy import verify_database_schema
+        verify_database_schema()
         from app.database.sqlserver import connect
         c = connect()
         try:
-            c.execute("""CREATE TABLE IF NOT EXISTS dashboard_users(
-                employee_id TEXT PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '',
-                role TEXT NOT NULL, department TEXT NOT NULL DEFAULT '',
-                plant_codes_json TEXT NOT NULL DEFAULT '[]', active INTEGER NOT NULL DEFAULT 1,
-                updated_at TEXT NOT NULL, email TEXT NOT NULL DEFAULT '')""")
-            c.execute("CREATE INDEX IF NOT EXISTS idx_dashboard_users_email ON dashboard_users(LOWER(email))")
-            c.execute("""CREATE TABLE IF NOT EXISTS app_meta(
-                meta_key TEXT PRIMARY KEY, meta_value TEXT NOT NULL)""")
-            c.execute("""CREATE TABLE IF NOT EXISTS config_audit_log(
-                id INTEGER PRIMARY KEY AUTOINCREMENT, revision INTEGER NOT NULL,
-                actor_employee_id TEXT, actor_role TEXT, action TEXT NOT NULL,
-                changed_at TEXT NOT NULL, old_value TEXT, new_value TEXT)""")
-
             other_admins = c.execute(
                 "SELECT email FROM dashboard_users WHERE UPPER(role)='SUPER_ADMIN' AND active=1 AND LOWER(TRIM(email))<>LOWER(TRIM(?))",
                 (email,),
@@ -72,10 +65,9 @@ def main() -> int:
                 department=excluded.department, plant_codes_json=excluded.plant_codes_json,
                 active=1, updated_at=excluded.updated_at, email=excluded.email""",
                 (employee_id, str(existing[0]["display_name"] or "") if existing else "", "SUPER_ADMIN", "ALL", json.dumps(PLANTS), now, email))
+            c.execute("UPDATE app_meta SET meta_value=CAST(meta_value AS INTEGER)+1 WHERE meta_key='config_revision'")
             meta = c.execute("SELECT meta_value FROM app_meta WHERE meta_key='config_revision'").fetchone()
-            revision = int(meta["meta_value"]) + 1 if meta else 1
-            c.execute("""INSERT INTO app_meta(meta_key,meta_value) VALUES('config_revision',?)
-                ON CONFLICT(meta_key) DO UPDATE SET meta_value=excluded.meta_value""", (str(revision),))
+            revision = int(meta["meta_value"]) if meta else 1
             c.execute("""INSERT INTO config_audit_log(
                 revision,actor_employee_id,actor_role,action,changed_at,old_value,new_value)
                 VALUES(?,?,?,?,?,?,?)""", (revision, employee_id, "BOOTSTRAP", "INITIAL_SUPER_ADMIN_PROVISIONED", now,

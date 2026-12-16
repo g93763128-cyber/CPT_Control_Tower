@@ -31,8 +31,11 @@ def test_sqlserver_upsert_translation_uses_merge_and_holdlock():
 def test_sqlserver_string_aggregation_handles_nested_expressions():
     sql, _, _ = adapter()._translate(
         "SELECT GROUP_CONCAT(DISTINCT COALESCE(NULLIF(trim(step_name),''),'#N/A')) AS stages FROM pending_tasks")
-    assert "STRING_AGG(CONVERT(NVARCHAR(MAX), COALESCE(NULLIF(trim(step_name),''),'#N/A')), ',')" in sql
+    assert "STRING_AGG(CONVERT(NVARCHAR(MAX), COALESCE(NULLIF(trim(step_name),''),'#N/A')), NCHAR(31))" in sql
     assert "GROUP_CONCAT" not in sql
+    from app.database.sqlserver import Row
+    row = Row(["stages"], [("Verify" + chr(31) + "Verify" + chr(31) + "Approve")])
+    assert row["stages"] == "Verify,Approve"
 
 def test_missing_it_database_details_fail_closed(monkeypatch):
     from app.database.sqlserver import DatabaseConfigurationError, _connection_string
@@ -67,3 +70,16 @@ def test_parameterized_limit_translation_keeps_parameter_order():
     assert sql.startswith("SELECT TOP (?) revision,action")
     assert " LIMIT " not in sql
     assert params == (125,)
+
+
+def test_distinct_aggregate_values_are_deduplicated_without_losing_order():
+    from app.database.sqlserver import Row
+    separator = chr(31)
+    row = Row(["po_numbers"], [("PO-1" + separator + "PO-1" + separator + "PO-2")])
+    assert row["po_numbers"] == "PO-1,PO-2"
+
+
+def test_super_admin_provisioning_has_requested_default_email():
+    from pathlib import Path
+    source = (Path(__file__).resolve().parents[1] / "provision_super_admin.py").read_text(encoding="utf-8")
+    assert 'default="gourav.kulaste@jsw.in"' in source

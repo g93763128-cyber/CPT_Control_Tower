@@ -5,13 +5,7 @@ async function refreshDashboardNow(){
  const btn=$('userRefreshBtn'),note=$('dataNote');
  if(btn){btn.disabled=true;btn.textContent='Checking…'}
  try{
-  const [meta,status]=await Promise.all([get('/api/meta'),get('/api/import-status')]);
-  const running=Boolean(status.running || (meta.import_status&&meta.import_status.running));
-  if(running){
-   if(note){note.style.display='block';note.textContent='A new Ariba report is still being imported. The dashboard will refresh automatically when the shared database update is committed.';}
-   if(btn){btn.disabled=false;btn.textContent='↻ Refresh dashboard'}
-   return;
-  }
+  await get('/api/meta');
   if(btn)btn.textContent='Refreshing…';
   await refresh();
   await compare(false);
@@ -65,7 +59,7 @@ function plantLocationBars(el,items){
  }).join('');
 }
 
-function bars(el,items){if(!items?.length){el.innerHTML='<div class="empty">No matching records</div>';return}let max=Math.max(...items.map(x=>x.value),1);el.innerHTML=items.map(x=>{let selected=el.id==='storageBars'&&[...$('storage_locationOptions').querySelectorAll('input:checked')].some(i=>i.value===x.label);const displayLabel=(el.id==='verticalBars'&&x.label==='LB')?'COMMERCIAL':(x.label||'Unspecified');return `<div class="barrow ${el.id==='stageBars'?'stage-barrow':''} ${selected?'is-selected':''}" ${el.id==='storageBars'?`onclick="selectStorage('${esc(x.label)}')" title="Toggle ${esc(x.label)}"`:el.id==='creatorBars'?`onclick="filterCreator('${esc(x.label)}')" title="Filter by creator ${esc(x.label)}"`:''}><div class="barlabel" title="${esc(displayLabel)}">${esc(displayLabel)}</div>${el.id==='stageBars'?`<span class="stage-vertical-tag ${['CPT','GBS','LB'].includes(x.vertical)?'mapped':'unmapped'}">${esc(x.vertical==='LB'?'COMMERCIAL':(x.vertical||'Unmapped / Review'))}</span>`:''}<div class="track"><div class="fill" style="width:${Math.max(1,x.value/max*100)}%"></div></div><div class="barvalue">${fmt(x.value)}</div></div>`}).join('')}
+function bars(el,items){if(!items?.length){el.innerHTML='<div class="empty">No matching records</div>';return}let max=Math.max(...items.map(x=>x.value),1);el.innerHTML=items.map(x=>{let selected=el.id==='storageBars'&&[...$('storage_locationOptions').querySelectorAll('input:checked')].some(i=>i.value===x.label);const displayLabel=(el.id==='verticalBars'&&x.label==='LB')?'COMMERCIAL':(x.label||'Unspecified');return `<div class="barrow ${el.id==='stageBars'?'stage-barrow':''} ${selected?'is-selected':''}" ${el.id==='storageBars'?`data-dashboard-action="storage" data-dashboard-value="${esc(x.label)}" title="Toggle ${esc(x.label)}"`:el.id==='creatorBars'?`data-dashboard-action="creator" data-dashboard-value="${esc(x.label)}" title="Filter by creator ${esc(x.label)}"`:''}><div class="barlabel" title="${esc(displayLabel)}">${esc(displayLabel)}</div>${el.id==='stageBars'?`<span class="stage-vertical-tag ${['CPT','GBS','LB'].includes(x.vertical)?'mapped':'unmapped'}">${esc(x.vertical==='LB'?'COMMERCIAL':(x.vertical||'Unmapped / Review'))}</span>`:''}<div class="track"><div class="fill" style="width:${Math.max(1,x.value/max*100)}%"></div></div><div class="barvalue">${fmt(x.value)}</div></div>`}).join('')}
 
 function departmentBars(el,items){
  if(!items?.length){el.innerHTML='<div class="empty">No matching department records</div>';return}
@@ -120,58 +114,10 @@ async function applyDepartmentStorageSelection(){
  try{await Promise.all([refresh(),compare(false)]);const label=selectedLocations.length?`${selectedLocations.length} storage location(s) selected`:'All departments';if(hint)hint.textContent=`${label} applied to dashboard, charts, Priority Action Center and PR lists.`;const scope=$('priorityScopeLabel');if(scope)scope.textContent=label;}catch(e){console.error('Department filter apply failed',e);if(hint)hint.textContent='Department filter could not be applied: '+e.message;}finally{if(btn){btn.disabled=false;btn.textContent='View selected PRs';}}
 }
 async function getMetaWhenReady(){
- let m=await get('/api/meta'),checks=0;
- // If a previous snapshot exists, never block the dashboard on a background
- // import. Show the committed data immediately; watchBackgroundImport refreshes
- // the page once the new snapshots are committed.
- if(m.latest){
-  if(m.import_status&&m.import_status.running){
-   const st=m.import_status,total=Number(st.total_files)||0,done=Number(st.completed_files)||0;
-   $('dataNote').textContent=`Showing latest saved report (${dmy(m.latest.report_date)}). Importing ${total?`${done}/${total} historical files`:'reports'} in background; dashboard remains usable.`;
-  }
-  return m;
- }
- while(m.import_status&&m.import_status.running&&checks<1800){
-  const st=m.import_status||{},total=Number(st.total_files)||0,done=Number(st.completed_files)||0;
-  const current=st.current_file?` · ${st.current_file}`:'';
-  $('dataNote').textContent=`Initial import: ${done}/${total||'?'} reports${current}. Preparing dashboard data…`;
-  await new Promise(resolve=>setTimeout(resolve,2000));m=await get('/api/meta');checks++;
- }
- if(m.import_status&&m.import_status.running)throw new Error('Initial report import is still running. Check Database → Import Status for progress.');
- if(m.import_status&&(m.import_status.error_count||m.import_status.skipped_count)){const bad=(m.import_status.results||[]).filter(x=>x.status==='error'||x.status==='skipped');$('dataNote').textContent='WARNING: '+bad.length+' report file(s) failed/skipped. Open Database → Import Status and review: '+bad.map(x=>x.file+': '+(x.reason||x.status)).join(' | ')}
- return m
+ return get('/api/meta');
 }
 
-async function scanReportsNow(){
- const btn=$('scanReportsBtn'), status=$('scanReportsStatus');
- if(btn)btn.disabled=true;
- if(status)status.textContent='Starting report scan…';
- try{
-  const start=await fetch('/api/import-now',{method:'POST'});
-  if(!start.ok)throw new Error(await start.text());
-  let st=await get('/api/import-status'), checks=0;
-  while(st.running && checks<360){
-   if(status){const total=Number(st.total_files)||0,done=Number(st.completed_files)||0;status.textContent=`Importing reports${total?` · ${done}/${total} files`:''}${st.current_file?` · ${st.current_file}`:''}… existing dashboard data remains available.`;}
-   await new Promise(resolve=>setTimeout(resolve,3000));
-   st=await get('/api/import-status'); checks++;
-  }
-  if(st.running)throw new Error('Import is still running. Check the status again shortly.');
-  if(st.error)throw new Error(st.error);
-  const imported=(st.results||[]).filter(x=>x.status==='imported').length;
-  const unchanged=(st.results||[]).filter(x=>x.status==='unchanged').length;
-  const failed=(st.results||[]).filter(x=>x.status==='error'||x.status==='skipped');
-  const failureText=failed.length?' · '+failed.map(x=>`${x.file}: ${x.reason||x.status}`).join(' | '):'';
-  if(status)status.textContent=`Scan complete · ${imported} imported · ${unchanged} unchanged · ${failed.length} failed/skipped · ${(st.snapshots||[]).length} snapshots${failureText}`;
-  $('historyRows').innerHTML=(st.snapshots||[]).slice().reverse().map(x=>`<tr><td>${esc(x.report_date)}</td><td>${esc(x.file_name)}</td><td>${fmt(x.pending_rows)} / ${fmt(x.pending_source_rows||x.pending_rows)} <small>(${fmt(x.pending_skipped_rows||0)} skipped)</small></td><td>${fmt(x.po_rows)} / ${fmt(x.po_source_rows||x.po_rows)} <small>(${fmt(x.po_skipped_rows||0)} skipped)</small></td><td>${fmt(x.nfa_rows)} / ${fmt(x.nfa_source_rows||x.nfa_rows)} <small>(${fmt(x.nfa_skipped_rows||0)} skipped)</small></td><td>${esc(x.imported_at)}</td></tr>`).join('');
-  if(st.snapshots?.length){try{await refresh();await compare(false);if(status)status.textContent+=' · Dashboard updated without reloading the page.';}catch(err){if(status)status.textContent+=' · Import succeeded, but dashboard refresh failed: '+err.message;}}
- }catch(e){
-  if(status)status.textContent='Import scan error: '+e.message;
- }finally{
-  if(btn)btn.disabled=false;
- }
-}
-
-function renderFreshInstallState(cfg,m){updatePrCoverage(m&&m.latest&&m.latest.report_date);supplySettings=cfg;renderSupplySettings();startLiveClock();$('dataNote').textContent='No Ariba reports have been imported yet. This installation has a new, independent database. Open Database → Import Status and use Scan Reports after placing your Excel reports in the PO_Database folder.';$('dataNote').style.display='block';for(const id of ['pending','value','po','outtat','within','tatclassified','willcross','naUnmapped','naValue','kpiCpt','kpiGbs','kpiCommercial','activeTasks'])if($(id))$(id).textContent=(id==='value'||id==='naValue')?'₹0':'0';for(const id of ['plantBars','storageBars','verticalBars','stageBars','tatBars','creatorBars'])if($(id))$(id).innerHTML='<div class="empty">No reports imported yet</div>';for(const id of ['verticalPoRows','conversionRows','oldestRows','priorityRows','stagnantRows','records','historyRows'])if($(id))$(id).innerHTML='<tr><td class="empty">No reports imported yet. Import Ariba Excel reports to populate this section.</td></tr>';if($('resultCount'))$('resultCount').textContent='0 unique PRs';if($('pageInfo'))$('pageInfo').textContent='No report data available';if($('conversionRate'))$('conversionRate').textContent='0.0%';if($('conversionPending'))$('conversionPending').textContent='0';for(const id of ['stagnantCount'])if($(id))$(id).textContent='No report history';for(const id of ['fromDate','toDate'])if($(id))$(id).innerHTML='<option value="">No report dates</option>';for(const k of filterKeys)if($(k+'_Options'))populateMulti(k,[]);updateViewContext();}
+function renderFreshInstallState(cfg,m){updatePrCoverage(m&&m.latest&&m.latest.report_date);supplySettings=cfg;renderSupplySettings();startLiveClock();$('dataNote').textContent='No Ariba report snapshots are available in SQL Server yet. Contact the administrator.';$('dataNote').style.display='block';for(const id of ['pending','value','po','outtat','within','tatclassified','willcross','naUnmapped','naValue','kpiCpt','kpiGbs','kpiCommercial','activeTasks'])if($(id))$(id).textContent=(id==='value'||id==='naValue')?'₹0':'0';for(const id of ['plantBars','storageBars','verticalBars','stageBars','tatBars','creatorBars'])if($(id))$(id).innerHTML='<div class="empty">No reports imported yet</div>';for(const id of ['verticalPoRows','conversionRows','oldestRows','priorityRows','stagnantRows','records'])if($(id))$(id).innerHTML='<tr><td class="empty">No SQL report data is available yet. Contact the administrator.</td></tr>';if($('resultCount'))$('resultCount').textContent='0 unique PRs';if($('pageInfo'))$('pageInfo').textContent='No report data available';if($('conversionRate'))$('conversionRate').textContent='0.0%';if($('conversionPending'))$('conversionPending').textContent='0';for(const id of ['stagnantCount'])if($(id))$(id).textContent='No report history';for(const id of ['fromDate','toDate'])if($(id))$(id).innerHTML='<option value="">No report dates</option>';for(const k of filterKeys)if($(k+'_Options'))populateMulti(k,[]);updateViewContext();}
 let dashboardDailyRefreshStarted=false;
 function startDashboardAutoRefresh(){
  if(dashboardDailyRefreshStarted)return;
@@ -241,9 +187,8 @@ async function init(){
    get('/api/dashboard-settings')
   ]);
   supplySettings=cfg;renderSupplySettings();startLiveClock();updatePrCoverage(m.latest.report_date);
-  const importWarnings=m.import_status&&(m.import_status.error_count||m.import_status.skipped_count);
-  $('dataNote').textContent=`Default working view: Supply. Use Dashboard Filters for your own temporary selections.${importWarnings?' WARNING: '+m.import_status.error_count+' import error(s), '+m.import_status.skipped_count+' skipped file(s). Check Database → Import Status.':''}`;
-  $('dataNote').style.display=importWarnings?'block':'none';
+  $('dataNote').textContent='Default working view: Supply. Use Dashboard Filters for your own temporary selections.';
+  $('dataNote').style.display='none';
   for(const k of filterKeys)populateMulti(k,f[k]||[]);
   applyDefaults();updateViewContext();
   // Start the KPI/summary request immediately. Slow secondary selectors and
@@ -255,11 +200,10 @@ async function init(){
    const dates=(m.snapshots||[]).map(x=>x.report_date);
    for(const id of ['fromDate','toDate'])dates.forEach(d=>{const o=document.createElement('option');o.value=d;o.textContent=dmy(d);$(id).append(o)});
    if(dates.length){$('toDate').value=dates.at(-1);$('fromDate').value=dates[Math.max(0,dates.length-2)]}
-   $('historyRows').innerHTML=(m.snapshots||[]).slice().reverse().map(x=>`<tr><td>${esc(x.report_date)}</td><td>${esc(x.file_name||'')}</td><td>${fmt(x.pending_rows)} / ${fmt(x.pending_source_rows||x.pending_rows)} <small>(${fmt(x.pending_skipped_rows||0)} skipped)</small></td><td>${fmt(x.po_rows)} / ${fmt(x.po_source_rows||x.po_rows)} <small>(${fmt(x.po_skipped_rows||0)} skipped)</small></td><td>${fmt(x.nfa_rows)} / ${fmt(x.nfa_source_rows||x.nfa_rows)} <small>(${fmt(x.nfa_skipped_rows||0)} skipped)</small></td><td>${esc(x.imported_at||'')}</td></tr>`).join('');
   })();
   await Promise.all([primaryLoad,secondaryLoad]);
   await compare(true);
-  watchBackgroundImport(m.latest.id,m.latest.imported_at,(m.snapshots||[]).length);
+  watchSnapshotUpdates(m.latest.id,m.latest.imported_at,(m.snapshots||[]).length);
  }catch(e){
   const msg='Dashboard data could not load: '+(e&&e.message?e.message:String(e))+' · Check that the correct server is running, then refresh.';
   $('dataNote').textContent=msg;$('dataNote').style.display='block';$('dataNote').style.borderLeft='4px solid #b42318';
@@ -268,10 +212,8 @@ async function init(){
  }
 }
 
-async function watchBackgroundImport(initialSnapshotId, initialImportedAt, initialSnapshotCount){
- // Keep watching for the lifetime of this logged-in dashboard. Do not stop
- // merely because the server has an old finished_at value from an earlier scan.
- // The committed snapshot ID/import timestamp is the publication signal.
+async function watchSnapshotUpdates(initialSnapshotId, initialImportedAt, initialSnapshotCount){
+ // Poll committed SQL snapshot metadata and refresh when the importer publishes a new snapshot.
  const originalKey=`${initialSnapshotId??''}|${initialImportedAt??''}`;
  let lastObservedKey=originalKey || `${initialImportedAt||''}|${initialSnapshotCount||0}`;
  let reloadQueued=false,lastConfigRevision=null;
@@ -279,7 +221,7 @@ async function watchBackgroundImport(initialSnapshotId, initialImportedAt, initi
  const poll=async()=>{
   if(reloadQueued)return;
   try{
-   const [st,cfgStatus]=await Promise.all([get('/api/import-status'),get('/api/config-status')]);
+   const [st,cfgStatus]=await Promise.all([get('/api/snapshot-status'),get('/api/config-status')]);
    const currentConfigRevision=String(cfgStatus.config_revision??'');
    const configChanged=Boolean(lastConfigRevision && currentConfigRevision && currentConfigRevision!==lastConfigRevision);
    if(configChanged){
@@ -299,7 +241,7 @@ async function watchBackgroundImport(initialSnapshotId, initialImportedAt, initi
    const currentCount=(st.snapshots||[]).length;
    const currentKey=`${currentId}|${currentImported}` || `${currentImported}|${currentCount}`;
    const changed=Boolean(currentKey && lastObservedKey && currentKey!==lastObservedKey);
-   if(changed && !st.running){
+   if(changed){
     reloadQueued=false;
     const note=$('dataNote');
     if(note){
@@ -311,16 +253,7 @@ async function watchBackgroundImport(initialSnapshotId, initialImportedAt, initi
     lastObservedKey=currentKey;
     return;
    }
-   // When import is active, retain the last committed data. Poll again after
-   // completion; the new snapshot key will refresh the page content in place.
-   if(!st.running && currentKey)lastObservedKey=currentKey;
-   if(st.running){
-    const note=$('dataNote');
-    if(note){
-     note.style.display='block';
-     note.textContent=`A new Ariba report is being imported. Your existing department data remains available; this dashboard will update automatically when import completes.`;
-    }
-   }
+   if(currentKey)lastObservedKey=currentKey;
   }catch(e){
    // Temporary network errors should not disable live refresh.
   }finally{
@@ -348,21 +281,30 @@ async function loadActionCenter(){
  // Priority rows load immediately; weekly movement is deliberately independent.
  const p=filters(),d=await get('/api/action-center?'+p.toString());
  const selectedCount=selected('storage_location').length;const scopeLabel=selectedCount?`${selectedCount} selected storage location(s)`:'All departments in current dashboard scope';const scopeEl=$('priorityScopeLabel');if(scopeEl)scopeEl.textContent=scopeLabel;
- $('priorityRows').innerHTML=d.high_value.length?d.high_value.map(x=>`<tr><td><span class="link" onclick="showPR('${esc(x.pr_number)}')">${esc(x.pr_number)}</span></td><td><strong class="creator-name">${esc(x.pr_creator_name||'Not available')}</strong></td><td><b>${money(x.pr_value)}</b></td><td>${esc(x.verticals)}</td><td>${esc(x.department||x.storage_location||'Unmapped')}</td><td>${esc(x.current_stage)}</td><td>${esc(x.task_owners)}</td></tr>`).join(''):'<tr><td colspan="7" class="empty">No pending PRs in the selected department / storage-location scope</td></tr>';
+ $('priorityRows').innerHTML=d.high_value.length?d.high_value.map(x=>`<tr><td><span class="link" data-pr-number="${esc(x.pr_number)}">${esc(x.pr_number)}</span></td><td><strong class="creator-name">${esc(x.pr_creator_name||'Not available')}</strong></td><td><b>${money(x.pr_value)}</b></td><td>${esc(x.verticals)}</td><td>${esc(x.department||x.storage_location||'Unmapped')}</td><td>${esc(x.current_stage)}</td><td>${esc(x.task_owners)}</td></tr>`).join(''):'<tr><td colspan="7" class="empty">No pending PRs in the selected department / storage-location scope</td></tr>';
  $('stagnantCount').textContent='Calculating weekly movement…';
  $('stagnantRows').innerHTML='<tr><td colspan="7" class="empty">Weekly movement analysis is running separately. Existing dashboard data remains available.</td></tr>';
  get('/api/action-center/movement?'+p.toString()).then(m=>{
   $('stagnantCount').textContent=m.weekly_available?`${fmt(m.stagnant_count)} stagnant PRs`:'Weekly baseline unavailable';
-  $('stagnantRows').innerHTML=m.stagnant?.length?m.stagnant.slice(0,15).map(x=>`<tr><td><span class="link" onclick="showPR('${esc(x.pr_number)}')">${esc(x.pr_number)}</span></td><td><strong class="creator-name">${esc(x.pr_creator_name||'Not available')}</strong></td><td>${money(x.pr_value)}</td><td>${esc(x.current_verticals||x.last_verticals)}</td><td>${esc(x.last_stage)}</td><td>${esc(x.current_stage)}</td><td>${esc(x.storage_location||x.current_storage_locations)}</td></tr>`).join(''):`<tr><td colspan="7" class="empty">${esc(m.message||'No stagnant PRs found for this comparison')}</td></tr>`;
+  $('stagnantRows').innerHTML=m.stagnant?.length?m.stagnant.slice(0,15).map(x=>`<tr><td><span class="link" data-pr-number="${esc(x.pr_number)}">${esc(x.pr_number)}</span></td><td><strong class="creator-name">${esc(x.pr_creator_name||'Not available')}</strong></td><td>${money(x.pr_value)}</td><td>${esc(x.current_verticals||x.last_verticals)}</td><td>${esc(x.last_stage)}</td><td>${esc(x.current_stage)}</td><td>${esc(x.storage_location||x.current_storage_locations)}</td></tr>`).join(''):`<tr><td colspan="7" class="empty">${esc(m.message||'No stagnant PRs found for this comparison')}</td></tr>`;
  }).catch(e=>{$('stagnantCount').textContent='Movement analysis unavailable';$('stagnantRows').innerHTML='<tr><td colspan="7" class="empty">Movement analysis failed. Your existing dashboard data is unchanged; retry the comparison.</td></tr>';console.error(e)});
 }
 async function loadQuality(){
- let p=filters();let d=await get('/api/data-quality?'+p.toString());
- bars($('qualitySummary'),d.checks.map(x=>({label:x.label,value:x.count})));
- $('qualityRows').innerHTML=d.exceptions.length?d.exceptions.slice(0,12).map(x=>`<tr><td><span class="link" onclick="showPR('${esc(x.pr_number)}')">${esc(x.pr_number)}</span></td><td>${esc(x.step_name)}</td><td>${esc(x.task_owner)}</td><td>${esc(x.storage_location)}</td></tr>`).join(''):'<tr><td colspan="4" class="empty">No exception-stage PRs in the selected scope</td></tr>';
+ const summary=$('qualitySummary'),rows=$('qualityRows');
+ if(!summary||!rows)return;
+ try{
+  let p=filters();let d=await get('/api/data-quality?'+p.toString());
+  bars(summary,(d.checks||[]).map(x=>({label:x.label,value:x.count})));
+  rows.innerHTML=(d.exceptions||[]).length?d.exceptions.slice(0,12).map(x=>`<tr><td><span class="link" data-pr-number="${esc(x.pr_number)}">${esc(x.pr_number)}</span></td><td>${esc(x.step_name)}</td><td>${esc(x.task_owner)}</td><td>${esc(x.storage_location)}</td></tr>`).join(''):'<tr><td colspan="4" class="empty">No data-quality exceptions in your authorized department scope</td></tr>';
+  const note=$('qualityScopeNote');if(note)note.textContent=`${fmt(d.task_rows||0)} task rows checked · ${fmt(d.issue_rows||0)} issue counts · ${d.report_date||'Latest report'}`;
+ }catch(error){
+  summary.innerHTML='<div class="empty">Data quality report is temporarily unavailable. Please refresh.</div>';
+  rows.innerHTML='<tr><td colspan="4" class="empty">Unable to load data-quality exceptions.</td></tr>';
+  console.error('Data quality report:',error);
+ }
 }
 
-async function refresh(){let p=filters(),s=await get('/api/summary?'+p);for(let [id,key] of Object.entries({pending:'pending_prs',value:'pending_value',po:'po_created_all_history',outtat:'out_of_tat_tasks',within:'within_tat_tasks',naUnmapped:'na_unmapped_prs'}))$(id).textContent=id==='value'?money(s[key]):fmt(s[key]);$('naValue').textContent=money(s.na_unmapped_value||0);const vmap=Object.fromEntries((s.vertical_tasks||[]).map(x=>[String(x.label||'').toUpperCase(),x.value]));$('kpiCpt').textContent=fmt(vmap.CPT||0);$('kpiGbs').textContent=fmt(vmap.GBS||0);$('kpiCommercial').textContent=fmt(vmap.LB||0);$('verticalPoRows').innerHTML=(s.vertical_workload||[]).map(x=>`<div class="vertical-summary-tile"><span>${esc(x.vertical==='LB'?'COMMERCIAL':x.vertical)}</span><b>${fmt(x.pending_prs)}</b><small>pending PRs</small></div>`).join('');$('verticalPoRows').querySelectorAll('table,.tablewrap').forEach(x=>x.remove());plantLocationBars($('plantBars'),s.plant_prs);departmentBars($('storageBars'),s.department_prs||[]);bars($('verticalBars'),s.vertical_tasks);bars($('stageBars'),s.stage_tasks);bars($('tatBars'),s.tat_distribution);bars($('creatorBars'),s.creator_prs||[]);$('conversionRate').textContent=((s.po_created_prs/Math.max(1,s.po_created_prs+s.po_pending_prs))*100).toFixed(1)+'%';$('conversionPending').textContent=fmt(s.po_pending_prs);$('conversionRows').innerHTML=(s.vertical_workload||[]).map(x=>`<tr><td><b>${esc(x.vertical==='LB'?'COMMERCIAL':x.vertical)}</b></td><td>${fmt(x.pending_prs)}</td></tr>`).join('');await Promise.all([loadActionCenter(),loadVerticalOwners()]);$('oldestRows').innerHTML=s.oldest_prs.map(x=>`<tr><td><span class="link" onclick="showPR('${esc(x.pr_number)}')">${esc(x.pr_number)}</span></td><td><strong class="creator-name">${esc(x.pr_creator_name||'Not available')}</strong></td><td>${fmt(x.tat_days)}</td><td>${esc(x.plant)}</td><td>${esc(x.sourcing)}</td><td>${esc(x.step_name)}</td><td>${esc(x.task_owner)}</td></tr>`).join('');await loadRecords()}
+async function refresh(){let p=filters(),s=await get('/api/summary?'+p);for(let [id,key] of Object.entries({pending:'pending_prs',value:'pending_value',po:'po_created_all_history',outtat:'out_of_tat_tasks',within:'within_tat_tasks',naUnmapped:'na_unmapped_prs'}))$(id).textContent=id==='value'?money(s[key]):fmt(s[key]);$('naValue').textContent=money(s.na_unmapped_value||0);const vmap=Object.fromEntries((s.vertical_tasks||[]).map(x=>[String(x.label||'').toUpperCase(),x.value]));$('kpiCpt').textContent=fmt(vmap.CPT||0);$('kpiGbs').textContent=fmt(vmap.GBS||0);$('kpiCommercial').textContent=fmt(vmap.LB||0);$('verticalPoRows').innerHTML=(s.vertical_workload||[]).map(x=>`<div class="vertical-summary-tile"><span>${esc(x.vertical==='LB'?'COMMERCIAL':x.vertical)}</span><b>${fmt(x.pending_prs)}</b><small>pending PRs</small></div>`).join('');$('verticalPoRows').querySelectorAll('table,.tablewrap').forEach(x=>x.remove());plantLocationBars($('plantBars'),s.plant_prs);departmentBars($('storageBars'),s.department_prs||[]);bars($('verticalBars'),s.vertical_tasks);bars($('stageBars'),s.stage_tasks);bars($('tatBars'),s.tat_distribution);bars($('creatorBars'),s.creator_prs||[]);$('conversionRate').textContent=((s.po_created_prs/Math.max(1,s.po_created_prs+s.po_pending_prs))*100).toFixed(1)+'%';$('conversionPending').textContent=fmt(s.po_pending_prs);$('conversionRows').innerHTML=(s.vertical_workload||[]).map(x=>`<tr><td><b>${esc(x.vertical==='LB'?'COMMERCIAL':x.vertical)}</b></td><td>${fmt(x.pending_prs)}</td></tr>`).join('');await Promise.all([loadActionCenter(),loadVerticalOwners(),loadQuality()]);$('oldestRows').innerHTML=s.oldest_prs.map(x=>`<tr><td><span class="link" data-pr-number="${esc(x.pr_number)}">${esc(x.pr_number)}</span></td><td><strong class="creator-name">${esc(x.pr_creator_name||'Not available')}</strong></td><td>${fmt(x.tat_days)}</td><td>${esc(x.plant)}</td><td>${esc(x.sourcing)}</td><td>${esc(x.step_name)}</td><td>${esc(x.task_owner)}</td></tr>`).join('');await loadRecords()}
 async function loadVerticalOwners(){
  // Remove the obsolete creator-workload panel from older cached page fragments.
  document.querySelectorAll('#ownership *').forEach(el=>{if(el.children.length===0 && /Supply PR Creator workload/i.test(el.textContent||'')){const panel=el.closest('.panel,section');if(panel && panel!==document.getElementById('ownership'))panel.remove();}});
@@ -416,7 +358,7 @@ async function loadOwnerDrilldown(){
   const rows=d.rows||[],total=Number(d.total||0),start=total?ownerDrilldownPage*50+1:0,end=ownerDrilldownPage*50+rows.length;
   $('ownerDrilldownStatus').textContent=`${fmt(total)} matching PRs · Filtered by ${verticalLabel} and current task owner`;
   $('ownerDrilldownRows').innerHTML=rows.length?rows.map(r=>`<tr>
-   <td><span class="link" onclick="showPR('${esc(r.pr_number)}')">${esc(r.pr_number)}</span></td>
+   <td><span class="link" data-pr-number="${esc(r.pr_number)}">${esc(r.pr_number)}</span></td>
    <td><b>${money(r.pr_value)}</b></td>
    <td>${esc(r.pr_creator_name||'Not available')}</td>
    <td>${esc(r.plant||'—')}<small class="cell-sub">${esc(r.location||'')}</small></td>
@@ -438,7 +380,7 @@ function clearOwnerDrilldown(){
  const panel=$('ownerDrilldownPanel');if(panel)panel.hidden=true;
  document.querySelectorAll('#verticalOwnerPanels .owner-line').forEach(b=>b.setAttribute('aria-pressed','false'));
 }
-async function loadRecords(){let query=$('search').value.trim();let d;if(query){let searchFilters=Object.fromEntries(filters(true).entries());if(selectedCreatorForReport&&!$('searchAllCreators')?.checked)searchFilters.pr_creator=selectedCreatorForReport;d=await postJson('/api/records/search',{q:query,sort_by:$('sortBy').value,filters:searchFilters});}else{let p=filters(true);if(selectedCreatorForReport&&!$('searchAllCreators')?.checked)p.set('pr_creator',selectedCreatorForReport);p.set('q','');p.set('limit',limit);p.set('offset',page*limit);p.set('sort_by',$('sortBy').value);d=await get('/api/records?'+p);}$('resultCount').textContent=fmt(d.total)+' unique PRs';$('pageInfo').textContent=query?`Showing all ${fmt(d.rows.length)} matched PRs from the latest Ariba report`:`Showing ${fmt(page*limit+1)}–${fmt(page*limit+d.rows.length)} of ${fmt(d.total)} PRs`;$('prevBtn').disabled=!!query||page===0;$('nextBtn').disabled=!!query||(page+1)*limit>=d.total;$('records').innerHTML=d.rows.length?d.rows.map(r=>`<tr><td><span class="link" onclick="showPR('${esc(r.pr_number)}')">${esc(r.pr_number)}</span></td><td><b>${money(r.pr_value)}</b></td><td><strong class="creator-name">${esc(r.pr_creator_name||'Not available')}</strong></td><td>${esc(r.business)}<small class="cell-sub">Plant: ${esc(r.plant)}</small></td><td>${esc(r.current_stage)}</td><td>${esc(r.verticals||'—')}</td><td>${esc(r.task_owners||'—')}</td><td>${r.po_numbers?'—':fmt(r.tat_days)}</td><td>${r.po_numbers?`<span class="tag ok">PO created</span><small class="cell-sub">${esc(r.po_numbers)}</small>`:'<span class="tag">Pending</span>'}</td></tr>`).join(''):'<tr><td colspan="9" class="empty">No matching PRs in the latest Ariba report</td></tr>'}
+async function loadRecords(){let query=$('search').value.trim();let d;if(query){let searchFilters=Object.fromEntries(filters(true).entries());if(selectedCreatorForReport&&!$('searchAllCreators')?.checked)searchFilters.pr_creator=selectedCreatorForReport;d=await postJson('/api/records/search',{q:query,sort_by:$('sortBy').value,filters:searchFilters});}else{let p=filters(true);if(selectedCreatorForReport&&!$('searchAllCreators')?.checked)p.set('pr_creator',selectedCreatorForReport);p.set('q','');p.set('limit',limit);p.set('offset',page*limit);p.set('sort_by',$('sortBy').value);d=await get('/api/records?'+p);}$('resultCount').textContent=fmt(d.total)+' unique PRs';$('pageInfo').textContent=query?`Showing all ${fmt(d.rows.length)} matched PRs from the latest Ariba report`:`Showing ${fmt(page*limit+1)}–${fmt(page*limit+d.rows.length)} of ${fmt(d.total)} PRs`;$('prevBtn').disabled=!!query||page===0;$('nextBtn').disabled=!!query||(page+1)*limit>=d.total;$('records').innerHTML=d.rows.length?d.rows.map(r=>`<tr><td><span class="link" data-pr-number="${esc(r.pr_number)}">${esc(r.pr_number)}</span></td><td><b>${money(r.pr_value)}</b></td><td><strong class="creator-name">${esc(r.pr_creator_name||'Not available')}</strong></td><td>${esc(r.business)}<small class="cell-sub">Plant: ${esc(r.plant)}</small></td><td>${esc(r.current_stage)}</td><td>${esc(r.verticals||'—')}</td><td>${esc(r.task_owners||'—')}</td><td>${r.po_numbers?'—':fmt(r.tat_days)}</td><td>${r.po_numbers?`<span class="tag ok">PO created</span><small class="cell-sub">${esc(r.po_numbers)}</small>`:'<span class="tag">Pending</span>'}</td></tr>`).join(''):'<tr><td colspan="9" class="empty">No matching PRs in the latest Ariba report</td></tr>'}
 
 function dmy(v){if(!v)return '—';const m=String(v).match(/^(\d{4})-(\d{2})-(\d{2})$/);return m?`${m[3]}-${m[2]}-${m[1]}`:String(v)}
 function updatePrCoverage(reportDate){const monthNames=['January','February','March','April','May','June','July','August','September','October','November','December'];const m=String(reportDate||'').match(/^(\d{4})-(\d{2})-(\d{2})$/);const through=m&&Number(m[2])>=1&&Number(m[2])<=12?`${monthNames[Number(m[2])-1]} ${m[1]}`:'Awaiting first report';const monthEl=$('coverageThrough'),dateEl=$('coverageLatestDate');if(monthEl)monthEl.textContent=`Data through ${through}`;if(dateEl)dateEl.textContent=m?`${m[3]}-${m[2]}-${m[1]}`:'Awaiting report';}
@@ -541,7 +483,7 @@ async function compare(weekly=false){
   }
   summary.innerHTML=`<div class="movement-result-head"><div><b>${dmy(d.from_date)} <span>→</span> ${dmy(d.to_date)}</b><div class="smallnote">Comparison results · ${weekly?'Default weekly period':'Selected report dates'}</div></div><span class="tag ${noResults?'na':'ok'}">${prRaw?`${fmt(d.input_count)} entered · ${fmt(d.matched_count)} found · ${fmt(d.not_found_count)} not found`:`${fmt(d.items.length)} PRs assessed`}</span></div>${noResults?`<div class="empty movement-empty-reason">${esc(emptyReason)}</div>`:''}<div class="movement-kpis">${entries.map(([k,v])=>`<div class="movement-kpi-card"><b>${fmt(v)}</b><span>${esc(k)}</span></div>`).join('')}</div>`;
   let shown=prRaw?d.items:d.items.filter(x=>x.movement!=='No movement').slice(0,500);
-  table.innerHTML=shown.length?`<div class="tablewrap"><table><thead><tr><th>PR number</th><th>PR Creator Name</th><th>Movement</th><th>Previous vertical</th><th>Current vertical</th><th>Previous stage</th><th>Current stage</th><th>PO Number</th><th>Previous task owner</th><th>Current task owner</th></tr></thead><tbody>${shown.map(x=>`<tr><td><span class="link" onclick="showPR('${esc(x.pr_number)}')">${esc(x.pr_number)}</span></td><td>${esc(x.pr_creator_name||'Not available')}</td><td>${esc(x.movement)}</td><td><b>${esc(x.last_verticals||'—')}</b></td><td><b>${esc(x.current_verticals||'—')}</b></td><td>${esc(x.last_stage||'—')}</td><td>${esc(x.current_stage||'—')}</td><td>${esc(x.po_numbers||'—')}</td><td>${esc(x.previous_task_owners||'—')}</td><td>${esc(x.current_task_owners||'—')}</td></tr>`).join('')}</tbody></table></div><div class="statusline"><span>${prRaw?`All ${fmt(d.input_count)} unique entered PR numbers are listed. “Not found” means absent from both selected report snapshots.`:'Showing up to 500 changed / review PRs; movement classification is PR-level.'}</span><span>Multiple sourcing groups are flagged for review, not counted as a transfer.</span></div>`:`<div class="empty">No movement rows to display for this selection.</div>`;
+  table.innerHTML=shown.length?`<div class="tablewrap"><table><thead><tr><th>PR number</th><th>PR Creator Name</th><th>Movement</th><th>Previous vertical</th><th>Current vertical</th><th>Previous stage</th><th>Current stage</th><th>PO Number</th><th>Previous task owner</th><th>Current task owner</th></tr></thead><tbody>${shown.map(x=>`<tr><td><span class="link" data-pr-number="${esc(x.pr_number)}">${esc(x.pr_number)}</span></td><td>${esc(x.pr_creator_name||'Not available')}</td><td>${esc(x.movement)}</td><td><b>${esc(x.last_verticals||'—')}</b></td><td><b>${esc(x.current_verticals||'—')}</b></td><td>${esc(x.last_stage||'—')}</td><td>${esc(x.current_stage||'—')}</td><td>${esc(x.po_numbers||'—')}</td><td>${esc(x.previous_task_owners||'—')}</td><td>${esc(x.current_task_owners||'—')}</td></tr>`).join('')}</tbody></table></div><div class="statusline"><span>${prRaw?`All ${fmt(d.input_count)} unique entered PR numbers are listed. “Not found” means absent from both selected report snapshots.`:'Showing up to 500 changed / review PRs; movement classification is PR-level.'}</span><span>Multiple sourcing groups are flagged for review, not counted as a transfer.</span></div>`:`<div class="empty">No movement rows to display for this selection.</div>`;
  }catch(e){
   if(requestId!==movementCompareRequestId)return;
   const summary=$('movementSummary');
@@ -549,8 +491,8 @@ async function compare(weekly=false){
   console.error('Movement comparison failed',e);
  }
 }
-let tatGuideData=[];async function openTatGuide(){ $('tatGuideModal').classList.add('open');$('tatGuideTitle').textContent='TAT Status · Task-wise breakdown';$('tatGuideSummary').textContent='Loading task-wise SLA counts for the current dashboard filters…';$('tatGuideRows').innerHTML='<tr><td colspan="5" class="empty">Loading…</td></tr>';try{const d=await get('/api/summary?'+filters().toString());tatGuideData=d.tat_sla_breakdown||[];renderTatGuide()}catch(e){$('tatGuideSummary').textContent='Unable to load TAT guide. Please refresh and try again.';$('tatGuideRows').innerHTML='<tr><td colspan="5" class="empty">TAT guide unavailable.</td></tr>';console.error(e)}}function renderTatGuide(){const out=tatGuideData.reduce((a,x)=>a+(x.out||0),0),within=tatGuideData.reduce((a,x)=>a+(x.within||0),0),unconfigured=tatGuideData.reduce((a,x)=>a+(x.unconfigured||0),0);$('tatGuideTitle').textContent='TAT Status · Task-wise breakdown';$('tatGuideSummary').innerHTML=`<b>${fmt(out+within)} classified PRs</b>: ${fmt(out)} Out of TAT and ${fmt(within)} Within TAT. ${fmt(unconfigured)} PRs are in stages without a configured SLA and are excluded from the classified totals.`;const rows=tatGuideData.filter(x=>x.allowed_days!==null&&(x.out>0||x.within>0));$('tatGuideRows').innerHTML=rows.length?rows.map(x=>`<tr><td><b>${esc(x.stage)}</b> <span class="smallnote">(${esc(x.code)})</span></td><td>${fmt(x.allowed_days)} days</td><td>${fmt(x.total)}</td><td><span class="tag ${x.out?'':'ok'}">${fmt(x.out)}</span></td><td><span class="tag ok">${fmt(x.within)}</span></td></tr>`).join(''):'<tr><td colspan="5" class="empty">No configured-SLA PRs under the current filters.</td></tr>';const unknown=tatGuideData.filter(x=>x.allowed_days===null);if(unknown.length)$('tatGuideRows').innerHTML+=unknown.map(x=>`<tr><td><b>${esc(x.stage)}</b> <span class="smallnote">(${esc(x.code)})</span></td><td><span class="tag na">Not configured</span></td><td>${fmt(x.total)}</td><td>—</td><td>—</td></tr>`).join('')}async function openUnmappedPrs(){const modal=$('unmappedPrModal');modal.classList.add('open');$('unmappedPrRows').innerHTML='<tr><td colspan="9" class="empty">Loading…</td></tr>';$('unmappedPrMeta').textContent='Loading current pending PRs…';try{const d=await get('/api/unmapped-prs?'+filters().toString());$('unmappedPrMeta').textContent=`Report date: ${dmy(d.report_date)} · ${fmt(d.total)} distinct pending PRs`;$('unmappedPrRows').innerHTML=d.items.length?d.items.map(x=>`<tr><td><span class="link" onclick="showPR('${esc(x.pr_number)}')">${esc(x.pr_number)}</span></td><td>${esc(x.pr_creator_name||'Not available')}</td><td>${esc(x.step_name||'Not specified')}</td><td>${esc(x.task_owner||'Unassigned')}</td><td>${esc(x.storage_location||'Not mapped')}</td><td>${esc(x.plant||'')}</td><td>${esc(x.task_start_date||'')}</td><td>${fmt(x.tat_days)}</td><td>${money(x.pr_value)}</td></tr>`).join(''):'<tr><td colspan="9" class="empty">No 1.A or unconfigured-SLA pending PRs under the current filters.</td></tr>'}catch(e){$('unmappedPrMeta').textContent='Unable to load unmapped PRs.';$('unmappedPrRows').innerHTML='<tr><td colspan="9" class="empty">Unable to load PR details. Please retry.</td></tr>';console.error(e)}}function closeUnmappedPrs(){$('unmappedPrModal').classList.remove('open')}
-const unmappedExportButton=$('unmappedPrExportBtn');if(unmappedExportButton)unmappedExportButton.onclick=()=>{const u=JSON.parse(sessionStorage.getItem('jswUserSession')||'{}');if(!['SUPER_ADMIN','VIEWER'].includes(u.role))return;window.location='/api/unmapped-prs.xlsx?'+filters().toString()};function closeTatGuide(){$('tatGuideModal').classList.remove('open')}
+let tatGuideData=[];async function openTatGuide(){ $('tatGuideModal').classList.add('open');$('tatGuideTitle').textContent='TAT Status · Task-wise breakdown';$('tatGuideSummary').textContent='Loading task-wise SLA counts for the current dashboard filters…';$('tatGuideRows').innerHTML='<tr><td colspan="5" class="empty">Loading…</td></tr>';try{const d=await get('/api/summary?'+filters().toString());tatGuideData=d.tat_sla_breakdown||[];renderTatGuide()}catch(e){$('tatGuideSummary').textContent='Unable to load TAT guide. Please refresh and try again.';$('tatGuideRows').innerHTML='<tr><td colspan="5" class="empty">TAT guide unavailable.</td></tr>';console.error(e)}}function renderTatGuide(){const out=tatGuideData.reduce((a,x)=>a+(x.out||0),0),within=tatGuideData.reduce((a,x)=>a+(x.within||0),0),unconfigured=tatGuideData.reduce((a,x)=>a+(x.unconfigured||0),0);$('tatGuideTitle').textContent='TAT Status · Task-wise breakdown';$('tatGuideSummary').innerHTML=`<b>${fmt(out+within)} classified PRs</b>: ${fmt(out)} Out of TAT and ${fmt(within)} Within TAT. ${fmt(unconfigured)} PRs are in stages without a configured SLA and are excluded from the classified totals.`;const rows=tatGuideData.filter(x=>x.allowed_days!==null&&(x.out>0||x.within>0));$('tatGuideRows').innerHTML=rows.length?rows.map(x=>`<tr><td><b>${esc(x.stage)}</b> <span class="smallnote">(${esc(x.code)})</span></td><td>${fmt(x.allowed_days)} days</td><td>${fmt(x.total)}</td><td><span class="tag ${x.out?'':'ok'}">${fmt(x.out)}</span></td><td><span class="tag ok">${fmt(x.within)}</span></td></tr>`).join(''):'<tr><td colspan="5" class="empty">No configured-SLA PRs under the current filters.</td></tr>';const unknown=tatGuideData.filter(x=>x.allowed_days===null);if(unknown.length)$('tatGuideRows').innerHTML+=unknown.map(x=>`<tr><td><b>${esc(x.stage)}</b> <span class="smallnote">(${esc(x.code)})</span></td><td><span class="tag na">Not configured</span></td><td>${fmt(x.total)}</td><td>—</td><td>—</td></tr>`).join('')}async function openUnmappedPrs(){const modal=$('unmappedPrModal');modal.classList.add('open');$('unmappedPrRows').innerHTML='<tr><td colspan="9" class="empty">Loading…</td></tr>';$('unmappedPrMeta').textContent='Loading current pending PRs…';try{const d=await get('/api/unmapped-prs?'+filters().toString());$('unmappedPrMeta').textContent=`Report date: ${dmy(d.report_date)} · ${fmt(d.total)} distinct pending PRs`;$('unmappedPrRows').innerHTML=d.items.length?d.items.map(x=>`<tr><td><span class="link" data-pr-number="${esc(x.pr_number)}">${esc(x.pr_number)}</span></td><td>${esc(x.pr_creator_name||'Not available')}</td><td>${esc(x.step_name||'Not specified')}</td><td>${esc(x.task_owner||'Unassigned')}</td><td>${esc(x.storage_location||'Not mapped')}</td><td>${esc(x.plant||'')}</td><td>${esc(x.task_start_date||'')}</td><td>${fmt(x.tat_days)}</td><td>${money(x.pr_value)}</td></tr>`).join(''):'<tr><td colspan="9" class="empty">No 1.A or unconfigured-SLA pending PRs under the current filters.</td></tr>'}catch(e){$('unmappedPrMeta').textContent='Unable to load unmapped PRs.';$('unmappedPrRows').innerHTML='<tr><td colspan="9" class="empty">Unable to load PR details. Please retry.</td></tr>';console.error(e)}}function closeUnmappedPrs(){$('unmappedPrModal').classList.remove('open')}
+const unmappedExportButton=$('unmappedPrExportBtn');if(unmappedExportButton)unmappedExportButton.onclick=()=>{const u=JSON.parse(sessionStorage.getItem('jswUserSession')||'{}');if(!['SUPER_ADMIN','ALL_DEPARTMENT'].includes(u.role))return;window.location='/api/unmapped-prs.xlsx?'+filters().toString()};function closeTatGuide(){$('tatGuideModal').classList.remove('open')}
 async function showPR(pr){$('modalTitle').textContent='PR '+pr;$('modalBody').innerHTML='<div class="loading-inline">Loading PR details…</div>';$('modal').classList.add('open');try{let d=await get('/api/pr/'+encodeURIComponent(pr));$('modalTitle').textContent='PR '+pr;let h=`<div class="pr-meta-cards"><div class="pr-creator-card"><span>PR CREATOR NAME</span><strong>${esc(d.pr_creator_name||'Not available in source report')}</strong></div><div class="pr-creator-card"><span>CURRENT TASK OWNER</span><strong>${esc(d.task_owner_summary||'No active task owner')}</strong></div></div>`;const description=d.procurement_metadata?.description||'Not available in source report';h+=`<section class="pr-description-card"><span>MATERIAL DESCRIPTION</span><div>${esc(description)}</div></section>`;if(d.pending_tasks.length){h+='<h3>Current pending task rows</h3><div class="tablewrap"><table><tr><th>PR Creator Name</th><th>Stage</th><th>Sourcing</th><th>Department</th><th>Task owner</th><th>Start date</th><th>TAT status</th><th>TAT days</th><th>State</th></tr>'+d.pending_tasks.map(x=>`<tr><td><strong class="creator-name">${esc(d.pr_creator_name||x.pr_creator_name||'Not available')}</strong></td><td>${esc(x.step_name)}</td><td>${esc(x.sourcing)}</td><td>${esc(x.storage_location)}</td><td>${esc(x.task_owner)}</td><td>${esc(x.task_start_date)}</td><td>${esc(x.tat_status)}</td><td>${fmt(x.tat_days)}</td><td>${esc(x.state)}</td></tr>`).join('')+'</table></div>'}if(d.po_records.length){h+='<h3 style="margin-top:18px">PO records in latest report</h3><div class="tablewrap"><table><tr><th>PR Creator Name</th><th>PO number</th><th>PO date</th><th>PO creator</th><th>State</th><th>PR value</th></tr>'+d.po_records.map(x=>`<tr><td><strong class="creator-name">${esc(d.pr_creator_name||x.pr_creator_name||'Not available')}</strong></td><td>${esc(x.po_number)}</td><td>${esc(x.po_date)}</td><td>${esc(x.po_creator)}</td><td>${esc(x.state)}</td><td>${money(x.pr_value)}</td></tr>`).join('')+'</table></div>'}h+='<h3 style="margin-top:18px">Snapshot history</h3>'+d.history.map(x=>`<div style="padding:10px 0;border-bottom:1px solid #e5ebf1"><b>${dmy(x.report_date)}</b><div class="smallnote">${x.tasks.length} pending task row(s) · ${x.pos.length} PO row(s)</div>${x.tasks.map(t=>`<div class="smallnote">${esc(t.step_name)} · ${esc(t.sourcing)} · ${esc(t.task_owner)} · ${esc(t.tat_status)} (${fmt(t.tat_days)} days)</div>`).join('')}${x.pos.map(p=>`<div class="smallnote">PO ${esc(p.po_number)} · ${esc(p.po_date)} · ${esc(p.po_creator)}</div>`).join('')}</div>`).join('');$('modalBody').innerHTML=h}catch(e){$('modalBody').innerHTML='<div class="empty">Unable to load PR details. Please retry.</div>';console.error('PR detail load failed',e)}}function closeModal(){$('modal').classList.remove('open')}
 function markFiltersPending(){const b=$('applyDashboardFilters');if(b){b.classList.add('pending');b.textContent='Apply Filters • Changes pending';}}
 $('prPrefix').addEventListener('change',async()=>{filterTouched.procurement_vertical=true;for(const k of ['business','location','plant']){clearMulti(k);filterTouched[k]=false;}if($('prPrefix').value==='supply'){let f=await get('/api/filters?scope=focus&pr_prefix=supply');for(const k of ['business','location','plant'])populateMulti(k,(f[k]||[]).map(x=>({...x,default:false})));}updateViewContext();markFiltersPending()});
@@ -569,6 +511,7 @@ $('sortBy').addEventListener('change',()=>{page=0;loadRecords()});$('searchBtn')
 $('prevBtn').onclick=()=>{page=Math.max(0,page-1);loadRecords()};$('nextBtn').onclick=()=>{page++;loadRecords()};
 $('clearOwnerDrilldown').onclick=clearOwnerDrilldown;
 $('ownerDrilldownExport').onclick=()=>{if(!selectedOwnerDrilldown)return;const p=filters(true);p.set('vertical',selectedOwnerDrilldown.vertical);p.set('task_owner',selectedOwnerDrilldown.filterValue);p.set('q','');p.set('sort_by','tat_desc');window.location='/api/vertical-owner-export.xlsx?'+p.toString()};
+$('exportAllVerticalsBtn').onclick=()=>{const p=filters(true);p.delete('vertical');p.delete('task_owner');p.set('q','');p.set('sort_by','tat_desc');window.location='/api/vertical-workload-export.xlsx?'+p.toString()};
 $('ownerDrilldownPrev').onclick=()=>{if(ownerDrilldownPage>0){ownerDrilldownPage--;loadOwnerDrilldown()}};
 $('ownerDrilldownNext').onclick=()=>{ownerDrilldownPage++;loadOwnerDrilldown()};
 $('creatorReportExportBtn').onclick=()=>{if(!selectedCreatorForReport)return;let p=new URLSearchParams();p.set('creator',selectedCreatorForReport);p.set('scope',$('scope').value);p.set('pr_prefix',$('prPrefix').value);window.location='/api/creator-report.xlsx?'+p.toString()};
@@ -610,9 +553,9 @@ $('plant1007MappingGroups')?.addEventListener('click',async e=>{const b=e.target
  if(quick) quick.remove();
  const direct=[...main.querySelectorAll(':scope > .grid2')].filter(x=>!x.id);
  const storage=main.querySelector('#storageWorkspace');
- const movement=main.querySelector('#movement'), ownership=main.querySelector('#ownership'), tracker=main.querySelector('#tracker'), data=main.querySelector('#data'), settings=main.querySelector('#settings'), about=main.querySelector('#about');
+ const movement=main.querySelector('#movement'), ownership=main.querySelector('#ownership'), tracker=main.querySelector('#tracker'), settings=main.querySelector('#settings'), about=main.querySelector('#about');
  const makeView=id=>{let v=document.createElement('section');v.className='view';v.id='view-'+id;main.appendChild(v);return v};
- const views={overview:makeView('overview'),storage:makeView('storage'),movement:makeView('movement'),tracker:makeView('tracker'),ownership:makeView('ownership'),data:makeView('data'),settings:makeView('settings'),about:makeView('about')};
+ const views={overview:makeView('overview'),storage:makeView('storage'),movement:makeView('movement'),tracker:makeView('tracker'),ownership:makeView('ownership'),settings:makeView('settings'),about:makeView('about')};
  views.overview.classList.add('active');
  // Quick Location View belongs only inside the Dashboard's Pending PRs by plant
  // chart. It is shown to Super Admin and All Department roles only.
@@ -625,7 +568,7 @@ $('plant1007MappingGroups')?.addEventListener('click',async e=>{const b=e.target
  if(coverageBanner) views.overview.appendChild(coverageBanner);
  [pageHeading,note,kpis,...direct].forEach(x=>x&&views.overview.appendChild(x));
  if(storage)views.storage.appendChild(storage);
- views.movement.appendChild(movement);views.tracker.appendChild(tracker);views.ownership.appendChild(ownership);views.data.appendChild(data);
+ views.movement.appendChild(movement);views.tracker.appendChild(tracker);views.ownership.appendChild(ownership);
  // Keep legacy filter inputs hidden for backward-compatible query state, but remove the visible Apply Filters panel.
  const legacyFilters=document.getElementById('legacySettingsCompatibility');
  if(filters&&legacyFilters)legacyFilters.appendChild(filters);
@@ -649,9 +592,9 @@ $('plant1007MappingGroups')?.addEventListener('click',async e=>{const b=e.target
    const payload=await response.json(),u=payload.user;
    sessionStorage.setItem('jswUserSession',JSON.stringify(u));
    const admin=u.role==='SUPER_ADMIN';
-   const viewer=u.role==='VIEWER';
+   const viewer=u.role==='ALL_DEPARTMENT';
    const ownerExport=document.getElementById('ownerDrilldownExport');
-   if(ownerExport) ownerExport.hidden=!(admin||viewer);
+   if(ownerExport) ownerExport.hidden=false; // All three canonical roles may export their visible, authorized vertical/owner drilldown. Backend records() enforces USER_DEPARTMENT scope.
    const unmappedExport=document.getElementById('unmappedPrExportBtn');
    if(unmappedExport) unmappedExport.hidden=!(admin||viewer);
    const creatorSearchControl=document.getElementById('searchAllCreatorsControl');
@@ -667,14 +610,14 @@ $('plant1007MappingGroups')?.addEventListener('click',async e=>{const b=e.target
      sessionStorage.removeItem('jswUserSession');location.replace('/login-preview');
    };}
    if(!admin){
-     document.querySelectorAll('.sidebar-menu a[data-tab="data"],.sidebar-menu a[data-tab="settings"]').forEach(a=>a.remove());
+     document.querySelectorAll('.sidebar-menu a[data-tab="settings"]').forEach(a=>a.remove());
      const note=document.createElement('div');
      note.style.cssText='margin:10px 18px;padding:10px 12px;border-radius:8px;background:#eaf4ff;border:1px solid #c8def4;color:#164f80;font-size:12px;font-weight:700';
      note.textContent=viewer?'ALL DEPARTMENT · ALL CONFIGURED PLANTS · READ ONLY':'DEPARTMENT ACCESS · '+(u.plant||'Assigned plant')+' · '+(u.department||'Assigned department');
      const main=document.querySelector('main#overview');if(main)main.insertBefore(note,main.children[0]);
      // Direct tab activation is also denied for the hidden admin-only views.
      const activate=window.activateTab;
-     window.activateTab=function(tab){if(['data','settings'].includes(tab))return;return activate(tab);};
+     window.activateTab=function(tab){if(['settings'].includes(tab))return;return activate(tab);};
    }
  }catch(e){
    sessionStorage.removeItem('jswUserSession');
@@ -705,12 +648,12 @@ $('plant1007MappingGroups')?.addEventListener('click',async e=>{const b=e.target
 $('adminAddCreator')?.addEventListener('click',async()=>{const input=$('adminNewCreatorName');const name=(input?.value||'').trim();if(!name){alert('Enter a PR Creator name.');return}try{await api('/api/admin/supply/creators',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});input.value='';await loadCreators()}catch(err){alert('Unable to add creator: '+err.message)}});
  $('adminCreatorRows')?.addEventListener('click',async e=>{const b=e.target.closest('[data-creator-action],[data-creator-rename]');if(!b)return;try{if(b.dataset.creatorRename){const next=prompt('Enter corrected PR Creator name:',b.dataset.creatorRename);if(next&&next.trim())await api('/api/admin/supply/creators/'+encodeURIComponent(b.dataset.creatorRename),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:next.trim(),status:'ACTIVE'})})}else{const action=b.dataset.creatorAction;const name=b.dataset.name;if(action==='INACTIVE'&&!confirm(`Exclude Supply PRs where ${name} is either the original PR Creator or current workflow Task Owner, across all stages and for every user? Source history will remain stored.`))return;await api('/api/admin/supply/creators/'+encodeURIComponent(name),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({status:action})})}await loadCreators()}catch(err){alert('Unable to update creator: '+err.message)}});
  let cachedAdminUsers=[];
- function selectedAdminRole(){return document.querySelector('input[name="adminUserRole"]:checked')?.value||'DEPARTMENT_USER'}
+ function selectedAdminRole(){return document.querySelector('input[name="adminUserRole"]:checked')?.value||'USER_DEPARTMENT'}
  function selectedAdminPlants(){return []}
  function updateAdminPlantCount(){const n=selectedAdminPlants().length;const el=$('adminPlantSelectionCount');if(el)el.textContent=`${n} plant${n===1?'':'s'} selected`}
- function updateAdminRoleFields(){const role=selectedAdminRole();const dept=$('adminDepartmentField');if(dept)dept.hidden=role!=='DEPARTMENT_USER';}
- function resetAdminUserForm(){ $('adminEmployeeEmail').value='';$('adminEmployeeName').value='';$('adminUserDepartment').value='';document.querySelector('input[name="adminUserRole"][value="DEPARTMENT_USER"]').checked=true;$('adminSaveUser').textContent='Save employee access';updateAdminRoleFields();}
- async function loadUsers(){const body=$('adminUserRows');if(!body)return;body.innerHTML='<tr><td colspan="6">Loading employee assignments…</td></tr>';try{const master=await api('/api/admin/department-master');const deptSelect=$('adminUserDepartment');if(deptSelect){const current=deptSelect.value;deptSelect.innerHTML='<option value="">Select approved department</option>'+master.departments.map(d=>`<option value="${esc(d)}">${esc(d)}</option>`).join('');if(current)deptSelect.value=current;}cachedAdminUsers=await api('/api/admin/users');body.innerHTML=cachedAdminUsers.map(x=>`<tr><td>${esc(x.email||'—')}</td><td>${esc(x.display_name||'—')}</td><td>${esc(({SUPER_ADMIN:'SUPER ADMIN',VIEWER:'ALL DEPARTMENT',DEPARTMENT_USER:'USER DEPARTMENT'})[x.role]||x.role||'')}</td><td>${esc((x.role==='VIEWER'||x.role==='SUPER_ADMIN')?'All departments':(x.department||'—'))}</td><td>${x.active?'Active':'Inactive'}</td><td class="admin-actions">${x.role==='SUPER_ADMIN'?'<span class="smallnote">Primary administrator</span>':`<button class="btn secondary mini" data-user-edit="${esc(x.email)}">Edit</button>${x.active?` <button class="btn secondary mini" data-user-deactivate="${esc(x.email)}">Deactivate</button>`:' <span class="smallnote">Inactive</span>'}`}</td></tr>`).join('')||'<tr><td colspan="6">No employee assignments configured yet.</td></tr>'}catch(e){body.innerHTML=`<tr><td colspan="6">Unable to load employees: ${esc(e.message)}</td></tr>`}}
+ function updateAdminRoleFields(){const role=selectedAdminRole();const dept=$('adminDepartmentField');if(dept)dept.hidden=role!=='USER_DEPARTMENT';}
+ function resetAdminUserForm(){ $('adminEmployeeEmail').value='';$('adminEmployeeName').value='';$('adminUserDepartment').value='';document.querySelector('input[name="adminUserRole"][value="USER_DEPARTMENT"]').checked=true;$('adminSaveUser').textContent='Save employee access';updateAdminRoleFields();}
+ async function loadUsers(){const body=$('adminUserRows');if(!body)return;body.innerHTML='<tr><td colspan="6">Loading employee assignments…</td></tr>';try{const master=await api('/api/admin/department-master');const deptSelect=$('adminUserDepartment');if(deptSelect){const current=deptSelect.value;deptSelect.innerHTML='<option value="">Select approved department</option>'+master.departments.map(d=>`<option value="${esc(d)}">${esc(d)}</option>`).join('');if(current)deptSelect.value=current;}cachedAdminUsers=await api('/api/admin/users');body.innerHTML=cachedAdminUsers.map(x=>`<tr><td>${esc(x.email||'—')}</td><td>${esc(x.display_name||'—')}</td><td>${esc(({SUPER_ADMIN:'SUPER ADMIN',ALL_DEPARTMENT:'ALL DEPARTMENT',USER_DEPARTMENT:'USER DEPARTMENT'})[x.role]||x.role||'')}</td><td>${esc((x.role==='ALL_DEPARTMENT'||x.role==='SUPER_ADMIN')?'All departments':(x.department||'—'))}</td><td>${x.active?'Active':'Inactive'}</td><td class="admin-actions">${x.role==='SUPER_ADMIN'?'<span class="smallnote">Primary administrator</span>':`<button class="btn secondary mini" data-user-edit="${esc(x.email)}">Edit</button>${x.active?` <button class="btn secondary mini" data-user-deactivate="${esc(x.email)}">Deactivate</button>`:' <span class="smallnote">Inactive</span>'}`}</td></tr>`).join('')||'<tr><td colspan="6">No employee assignments configured yet.</td></tr>'}catch(e){body.innerHTML=`<tr><td colspan="6">Unable to load employees: ${esc(e.message)}</td></tr>`}}
  document.querySelectorAll('input[name="adminUserRole"]').forEach(x=>x.addEventListener('change',updateAdminRoleFields));
  $('adminUserPlants')?.addEventListener('change',updateAdminPlantCount);
  $('adminPlantSearch')?.addEventListener('input',()=>{const q=$('adminPlantSearch').value.trim().toLowerCase();document.querySelectorAll('#adminUserPlants [data-plant-item]').forEach(x=>{x.hidden=!x.textContent.toLowerCase().includes(q)})});
@@ -765,3 +708,33 @@ $('adminAddCreator')?.addEventListener('click',async()=>{const input=$('adminNew
  heartbeat();setInterval(heartbeat,HEARTBEAT_MS);
  setInterval(()=>{if(networkLostAt!==null && Date.now()-networkLostAt>=NETWORK_LIMIT_MS)goLogin('Network connection was unavailable for 5 minutes. Please sign in again.');},1000);
 })();
+
+
+// Delegated actions keep report-derived values out of executable HTML attributes.
+document.addEventListener('click', event => {
+ const pr = event.target.closest('[data-pr-number]');
+ if (pr) { showPR(pr.dataset.prNumber); return; }
+ const action = event.target.closest('[data-dashboard-action]');
+ if (!action) return;
+ if (action.dataset.dashboardAction === 'storage') selectStorage(action.dataset.dashboardValue);
+ if (action.dataset.dashboardAction === 'creator') filterCreator(action.dataset.dashboardValue);
+});
+document.addEventListener('click', event => {
+ const control = event.target.closest('[data-dashboard-click]');
+ if (!control) return;
+ const actions = {
+  refresh: refreshDashboardNow, tat: openTatGuide, unmapped: openUnmappedPrs,
+  'close-pr': closeModal,
+  'close-unmapped': closeUnmappedPrs, 'close-tat': closeTatGuide
+ };
+ actions[control.dataset.dashboardClick]?.();
+});
+document.addEventListener('keydown', event => {
+ if ((event.key === 'Enter' || event.key === ' ') &&
+     event.target.matches('[data-dashboard-click="tat"], [data-dashboard-click="unmapped"]')) {
+  event.preventDefault();
+  event.target.click();
+ }
+});
+
+const qualityRefreshButton=$('refreshQualityBtn');if(qualityRefreshButton)qualityRefreshButton.addEventListener('click',loadQuality);

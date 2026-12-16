@@ -1,92 +1,70 @@
-"""Launch the verified local JSW PR-to-PO Control Tower build.
+"""JSW PR-to-PO Control Tower server launcher.
 
-If an older dashboard is still listening on port 8000, this launcher selects
-another free port and verifies the build ID before opening the browser.
+Production database: Microsoft SQL Server only. Ariba Excel ingestion is performed
+by a separate administrator-side utility, never through the dashboard frontend.
+- SQL Server connection pooling and health checks are configured in app.database.sqlserver.
+- IT owns the private .env file and supplies SQL Server / AD settings.
 """
-import json
+from __future__ import annotations
+
+import argparse
 import os
-import socket
 import sys
-import threading
-import time
-import urllib.request
-import webbrowser
 from pathlib import Path
-try:
-    from dotenv import load_dotenv
-    load_dotenv(Path(__file__).resolve().parent / ".env")
-except ImportError:
-    pass
-
-# Local testing should always start the Ariba import worker unless explicitly
-# disabled by the operator in .env. This matches the application startup hook.
-os.environ.setdefault("JSW_RUN_IMPORT_WORKER", "1")
-
-import uvicorn
 
 BASE_DIR = Path(__file__).resolve().parent
-BUILD_ID = "JSW-PRPO-SECURE-SESSION-5M-30M-SINGLE-LOGIN-12DEC2026"
-HOST = "0.0.0.0"
-PREFERRED_PORTS = (8000, 8001, 8010, 8011, 8020, 8080)
 
 
-def port_is_free(port):
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+def load_environment() -> None:
     try:
-        sock.bind((HOST, port))
-        return True
-    except OSError:
-        return False
-    finally:
-        sock.close()
+        from dotenv import load_dotenv
+        load_dotenv(BASE_DIR / ".env", override=True)
+    except ImportError:
+        pass
 
 
-def choose_port():
-    for port in PREFERRED_PORTS:
-        if port_is_free(port):
-            if port != PREFERRED_PORTS[0]:
-                print(f"NOTE: Port 8000 is already occupied. Starting this updated build on port {port} instead.")
-            return port
-    raise RuntimeError("No free dashboard port found (checked 8000, 8001, 8010, 8011, 8020, 8080). Close an older dashboard instance and retry.")
+def main() -> int:
+    load_environment()
+    parser = argparse.ArgumentParser(description="JSW PR-to-PO Control Tower")
+    parser.add_argument("--host", default=os.getenv("JSW_BIND_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.getenv("JSW_BIND_PORT", "8000")))
+    parser.add_argument("--log-level", choices=("critical", "error", "warning", "info", "debug"),
+                        default=os.getenv("JSW_LOG_LEVEL", "info"))
+    args = parser.parse_args()
 
+    if not (1 <= args.port <= 65535):
+        parser.error("--port must be between 1 and 65535")
+    cookie_secure = os.getenv("JSW_COOKIE_SECURE", "1").strip().lower() in {"1", "true", "yes", "on"}
+    production = os.getenv("JSW_ENVIRONMENT", "local").strip().lower() == "production"
+    if (production or args.host not in ("127.0.0.1", "::1", "localhost")) and not cookie_secure:
+        parser.error("Production or non-loopback binds require JSW_COOKIE_SECURE=1 and HTTPS termination at an approved reverse proxy.")
 
-def open_verified_browser(url, expected_build):
-    for _ in range(120):
-        try:
-            with urllib.request.urlopen(url + "/api/build-info", timeout=2) as response:
-                info = json.loads(response.read().decode("utf-8"))
-            if info.get("build_id") == expected_build:
-                webbrowser.open(url + "/login?build=" + expected_build)
-                return
-        except Exception:
-            pass
-        time.sleep(0.5)
-    print("WARNING: Server started, but the build verification endpoint did not respond. Open the printed URL manually.")
+    os.chdir(BASE_DIR)
+    try:
+        import uvicorn
+    except ImportError:
+        print("Missing dependency: install requirements.txt first.", file=sys.stderr)
+        return 2
+
+    print("Starting JSW PR-to-PO Control Tower")
+    print(f"Bind address: {args.host}:{args.port}")
+    print("Concurrency: one ASGI process with request thread-pool")
+    print("Workbook importer: separate administrator-side utility (not part of dashboard UI)")
+    print("Database: Microsoft SQL Server (configured by IT in the private .env)")
+    uvicorn.run(
+        "app.main:app",
+        host=args.host,
+        port=args.port,
+        reload=False,
+        workers=1,
+        access_log=False,
+        log_level=args.log_level,
+        timeout_keep_alive=15,
+        backlog=2048,
+        limit_max_requests=10000,
+    )
+    return 0
 
 
 if __name__ == "__main__":
-    os.chdir(BASE_DIR)
-    port = choose_port()
-    local_url = f"http://127.0.0.1:{port}"
-    print("\n" + "=" * 72)
-    print(" JSW STEEL | PR-to-PO CONTROL TOWER")
-    print("=" * 72)
-    print(f" Build ID        : {BUILD_ID}")
-    try:
-        import python_calamine  # noqa: F401
-        print(" Excel reader     : Rust Calamine (fast)")
-    except ImportError:
-        print(" Excel reader     : openpyxl fallback (install requirements for faster imports)")
-    print(f" Program folder  : {BASE_DIR}")
-    print(f" Local URL       : {local_url}")
-    print(f" Login page      : {local_url}/login")
-    print(f" Data folder     : {BASE_DIR / 'PO_Database'} (or JSW_DATA_DIR if configured)")
-    print(f" Ariba source     : {os.getenv('JSW_ARIBA_SOURCE_DIR', str(BASE_DIR / 'PO_Database'))}")
-    print(f" Import worker    : {'enabled' if os.getenv('JSW_RUN_IMPORT_WORKER', '1').lower() in ('1', 'true', 'yes', 'on') else 'DISABLED'}")
-    print(f" Auto scan        : every {os.getenv('JSW_AUTO_SCAN_INTERVAL_SECONDS', '120')} seconds")
-    print(f" LDAP login       : {'enabled' if os.getenv('JSW_LDAP_ENABLED', '1').lower() in ('1', 'true', 'yes', 'on') else 'DISABLED — set JSW_LDAP_ENABLED=1 in .env'}")
-    print(" Excel reports are scanned on startup and then on the configured interval.")
-    print(" Keep this terminal open while using the dashboard.")
-    print(" Press Ctrl+C to stop the server.\n")
-    threading.Thread(target=open_verified_browser, args=(local_url, BUILD_ID), daemon=True).start()
-    uvicorn.run("app.main:app", host=HOST, port=port, reload=False, access_log=True)
+    raise SystemExit(main())

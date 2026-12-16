@@ -39,7 +39,7 @@ header{position:fixed;z-index:50;left:0;top:0;bottom:0;width:212px;min-height:10
 .headright{display:none}
 .nav{position:fixed;z-index:49;left:0;top:172px;bottom:0;width:212px;padding:12px 8px 22px;background:#062b57;display:flex;flex-direction:column;align-items:stretch;gap:7px;border:0;box-shadow:none;overflow-y:auto}
 .nav a{display:flex;align-items:center;gap:12px;padding:13px 13px;color:#e1edfb;border:0;border-radius:7px;font-size:13px;font-weight:650;white-space:nowrap;transition:.15s}
-.nav a:before{content:'▣';width:17px;color:#9fc8f7;font-size:13px}.nav a[data-tab="overview"]:before{content:'⌂'}.nav a[data-tab="movement"]:before{content:'↗'}.nav a[data-tab="tracker"]:before{content:'▤'}.nav a[data-tab="ownership"]:before{content:'◉'}.nav a[data-tab="data"]:before{content:'◷'}
+.nav a:before{content:'▣';width:17px;color:#9fc8f7;font-size:13px}.nav a[data-tab="overview"]:before{content:'⌂'}.nav a[data-tab="movement"]:before{content:'↗'}.nav a[data-tab="tracker"]:before{content:'▤'}.nav a[data-tab="ownership"]:before{content:'◉'}
 .nav a:hover{background:#0b4488;color:#fff;border:0}.nav a.active{background:#0866d9;color:#fff;border:0;box-shadow:0 4px 12px #001b3c55}
 .nav:after{content:'ONE JSW  •  ONE PURPOSE';margin-top:auto;padding:15px 7px 3px;border-top:1px solid #ffffff24;color:#b7cce5;font-size:9px;font-weight:800;letter-spacing:1px;text-align:center}
 main{margin-left:212px;max-width:none;min-height:100vh;padding:22px 25px 25px;background:#eef4fb}
@@ -61,7 +61,7 @@ header{height:auto;min-height:100vh}
 .side-nav{display:flex;flex-direction:column;gap:7px;margin-top:24px;padding-top:16px;border-top:1px solid #ffffff24}
 .side-nav a{display:flex;align-items:center;gap:11px;padding:12px 13px;border-radius:6px;color:#dceafd;text-decoration:none;font-size:13px;font-weight:700;white-space:nowrap}
 .side-nav a:before{width:18px;text-align:center;color:#9fc8f7;font-size:15px}
-.side-nav a[data-tab="overview"]:before{content:'⌂'}.side-nav a[data-tab="storage"]:before{content:'▦'}.side-nav a[data-tab="movement"]:before{content:'↗'}.side-nav a[data-tab="tracker"]:before{content:'▤'}.side-nav a[data-tab="ownership"]:before{content:'◉'}.side-nav a[data-tab="data"]:before{content:'◷'}
+.side-nav a[data-tab="overview"]:before{content:'⌂'}.side-nav a[data-tab="storage"]:before{content:'▦'}.side-nav a[data-tab="movement"]:before{content:'↗'}.side-nav a[data-tab="tracker"]:before{content:'▤'}.side-nav a[data-tab="ownership"]:before{content:'◉'}
 .side-nav a:hover,.side-nav a.active{background:#0866d9;color:#fff}
 #mainNav{display:none!important}
 .quick-actions{display:grid;grid-template-columns:minmax(260px,1.2fr) 2fr;gap:12px;margin:0 0 12px}
