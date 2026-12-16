@@ -42,7 +42,7 @@ else:
 DATA_DIR=Path(os.environ.get('JSW_DATA_DIR', str(BASE/'PO_Database'))).expanduser().resolve()
 DB=DATA_DIR/'_test_only.sqlite'
 app=FastAPI(title='JSW PR-to-PO Control Tower',version='1.0.0',docs_url=None,redoc_url=None,openapi_url=None)
-BUILD_ID='JSW-PRPO-SEPARATE-IMPORTER-ROLE-NAMES-16DEC2026'
+BUILD_ID='JSW-PRPO-SQL-MIGRATIONS-16DEC2026'
 
 # -------------------- Authentication / server-side session boundary --------------------
 # LDAP-only authentication. Application roles are assigned separately after
@@ -2997,6 +2997,8 @@ def verify_database_schema():
     with db() as c:
         for table in required:
             c.execute(f'SELECT 1 FROM {table} WHERE 1=0')
+        from app.database.migrations import assert_schema_current
+        assert_schema_current(c)
         if os.getenv('JSW_DATABASE_BACKEND', 'sqlserver').strip().lower() == 'sqlserver':
             required_unique_indexes = (
                 ('dbo.auth_sessions', 'idx_auth_sessions_employee_unique'),

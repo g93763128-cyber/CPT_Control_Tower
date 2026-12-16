@@ -18,7 +18,10 @@ def readiness():
         with db() as conn:
             conn.execute("SELECT 1").fetchone()
             latest = conn.execute("SELECT report_date, imported_at FROM snapshot_runs ORDER BY report_date DESC, id DESC LIMIT 1").fetchone()
-        return {"status": "ready", "database": "ok", "latest_snapshot": dict(latest) if latest else None,
+            from app.database.migrations import assert_schema_current
+            schema_version = assert_schema_current(conn)
+        return {"status": "ready", "database": "ok", "schema_version": schema_version,
+                "latest_snapshot": dict(latest) if latest else None,
                 "utc": datetime.now(timezone.utc).isoformat()}
     except Exception as exc:
         logger.exception("Readiness check failed")
@@ -30,3 +33,19 @@ def capabilities():
     return {"environment": settings.environment, "plant_groups": {k: list(v) for k, v in PLANT_GROUPS.items()},
             "supply_pr_prefixes": list(SUPPLY_PR_PREFIXES), "workbook_importer": "separate_admin_side_cli_to_sql_server",
             "department_mapping_status": "awaiting_user_approved_master_mapping"}
+
+
+@router.get("/api/system/version")
+def system_version():
+    """Expose deployed application and SQL schema versions for diagnostics."""
+    from app.legacy import BUILD_ID, db
+    try:
+        with db() as conn:
+            from app.database.migrations import assert_schema_current
+            schema_version = assert_schema_current(conn)
+    except Exception as exc:
+        logger.exception("Unable to read schema version")
+        from fastapi import HTTPException
+        raise HTTPException(status_code=503, detail="Schema version is unavailable; run database migrations.") from exc
+    return {"service": "jsw-prpo-control-tower", "build_id": BUILD_ID,
+            "schema_version": schema_version, "api_version": "1"}

@@ -2,9 +2,9 @@
 
 ## Authority and initialization
 
-The authoritative schema is created/upgraded by `initialize_sql_schema.py`, which calls the application's schema initializer. The initializer translates the application's portable DDL to Microsoft SQL Server DDL through `app/database/sqlserver.py` and requires the SQL identity's default schema to be `dbo`.
+The authoritative schema is created and upgraded by `migrate_database.py` using the versioned migrations in `app/database/migrations/`. The runner records checksums in `dbo.schema_migrations`, serializes concurrent runs with a SQL Server application lock, and requires the SQL identity's default schema to be `dbo`. `initialize_sql_schema.py` remains a backward-compatible alias. The baseline migration invokes the application's portable DDL, translated to Microsoft SQL Server through `app/database/sqlserver.py`.
 
-**Do not independently create tables from this document.** This file is the human-readable data dictionary; the application initializer is the executable schema source. Run the initializer once for a new database and again only when an approved release requires a schema migration.
+**Do not independently create tables from this document.** This file is the human-readable data dictionary; the registered migrations are the executable schema source. Run the migration command for a new database and for each approved release that adds schema changes.
 
 ## Database boundary
 
@@ -121,11 +121,11 @@ The initializer creates indexes for:
 - Session employee lookup and uniqueness.
 - One active Super Admin.
 
-The SQL Server initializer checks that required filtered unique indexes exist before the application starts.
+The SQL Server schema verification checks that required filtered unique indexes and the exact release-required migration version exist before the application starts.
 
 ## Fresh database expected state
 
-After `initialize_sql_schema.py` succeeds on a brand-new database:
+After `migrate_database.py` succeeds on a brand-new database:
 
 - All eleven application tables above exist in `dbo`.
 - `snapshot_runs`, `pending_tasks`, `po_records`, and `nfa_denied_cases` contain no report data.

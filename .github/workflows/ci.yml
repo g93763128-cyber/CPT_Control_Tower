@@ -20,7 +20,7 @@ jobs:
       - name: Audit Python dependencies
         run: pip-audit -r requirements.txt
       - name: Python compile
-        run: python -m compileall -q app run_dashboard.py
+        run: python -m compileall -q app run_dashboard.py migrate_database.py initialize_sql_schema.py
       - name: Unit tests
         run: pytest -q
       - name: JavaScript syntax

@@ -47,23 +47,23 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-3. IT places the private `.env` file in the project root. The same `.env` is used by the dashboard and schema initializer. The separate local importer is configured independently on the administrator's computer; its files and credentials are not part of this repository.
+3. IT places the private `.env` file in the project root. The same `.env` is used by the dashboard and migration runner. The separate local importer is configured independently on the administrator's computer; its files and credentials are not part of this repository.
 
-## 4. Initialize SQL Server schema once
+## 4. Apply SQL Server schema migrations
 
 1. Ask the DBA to confirm that the existing database `CPTControlTower` is available. The application does not create a SQL Server database.
-2. Configure the SQL connection once in `.env` (host, port, existing database name, authentication mode and credentials supplied by IT). The dashboard and schema initializer read these same settings. Keep `JSW_SQLSERVER_DRIVER=ODBC Driver 18 for SQL Server`, `JSW_SQLSERVER_ENCRYPT=yes`, and `JSW_SQLSERVER_TRUST_CERT=no` unless IT's certificate design requires an approved change.
-3. Confirm the configured SQL identity has `dbo` as its default schema and the required table/index creation permissions for this one-time initialization.
-4. Run once:
+2. Configure the SQL connection once in `.env` (host, port, existing database name, authentication mode and credentials supplied by IT). The dashboard and migration runner read these same settings. Keep `JSW_SQLSERVER_DRIVER=ODBC Driver 18 for SQL Server`, `JSW_SQLSERVER_ENCRYPT=yes`, and `JSW_SQLSERVER_TRUST_CERT=no` unless IT's certificate design requires an approved change.
+3. Confirm the configured SQL identity has `dbo` as its default schema and the required table/index creation permissions for the pending migrations.
+4. During an approved deployment window, run:
 
 ```powershell
-.venv\Scripts\python.exe initialize_sql_schema.py
+.venv\Scripts\python.exe migrate_database.py
 ```
 
-The initializer creates/upgrades the application schema, indexes, session constraints, default dashboard settings and the approved department/storage-location master. The Ariba report tables (`snapshot_runs`, `pending_tasks`, `po_records`, `nfa_denied_cases`) have no report rows on a fresh database.
-5. If IT grants temporary DDL permissions to the configured identity, ask the DBA to revoke those permissions after successful initialization. The same `.env` connection settings remain in use; do not create a second schema connection file.
+The migration runner applies pending changes and records their versions and checksums in `dbo.schema_migrations`. On a fresh database the baseline creates the application schema, indexes, session constraints, default dashboard settings and approved department/storage-location master. The Ariba report tables (`snapshot_runs`, `pending_tasks`, `po_records`, `nfa_denied_cases`) have no report rows on a fresh database. Existing installations retain report rows.
+5. If IT grants temporary DDL permissions to the configured identity, ask the DBA to revoke those permissions after successful migration. The same `.env` connection settings remain in use; do not create a second schema connection file.
 
-Do not manually create a second copy of these tables. `initialize_sql_schema.py` and the versioned application migrations are the authoritative schema definition.
+Do not manually create a second copy of these tables. `migrate_database.py` is the primary schema change command. `initialize_sql_schema.py` remains a backward-compatible alias. Readiness remains unhealthy when the database schema is behind or ahead of the running release. See [SCHEMA_MIGRATIONS.md](SCHEMA_MIGRATIONS.md) before adding or applying future migrations.
 
 ## 5. Configure the web application
 
@@ -104,7 +104,7 @@ The importer owner and IT/DBA must separately validate the local utility, workbo
 Complete these with IT before production sign-off:
 
 - [ ] SQL Server connectivity from the application server and importer laptop.
-- [ ] Schema initializer completes and creates all required tables/indexes in `dbo`.
+- [ ] `migrate_database.py` completes, records the expected schema version in `dbo.schema_migrations`, and creates all required tables/indexes in `dbo`.
 - [ ] Fresh database has zero report snapshots and zero PR/PO/NFA report rows.
 - [ ] Runtime identity can read required tables and perform only approved configuration writes.
 - [ ] The separately maintained local importer is integration-tested with an approved workbook and least-privilege SQL identity.
@@ -129,7 +129,7 @@ The DBA must include `CPTControlTower` in the corporate SQL Server backup and re
 | Login timeout / server unavailable | Check internal routing, firewall from the host/laptop to TCP 1433, SQL service and server name. |
 | Login failed | Confirm SQL authentication mode, account enabled, password, database access and account lockout. |
 | Schema identity default schema error | DBA must set the identity's default schema to `dbo`. |
-| Dashboard reports missing schema | Run the one-time initializer using the same `.env` as the dashboard; verify the configured SQL identity can access all required tables. |
+| Dashboard reports missing or outdated schema | Run `migrate_database.py` using the same `.env` as the dashboard; verify the configured SQL identity can access all required tables and that readiness reports the current schema version. |
 | LDAP login fails | Check LDAP host, port 636, TLS certificate trust, base DN, domain and network route with IT. |
 | Dashboard appears to show old data after a report publication | Confirm the report date in SQL `snapshot_runs`, check dashboard API responses and reload; ask IT to inspect data revision and cache behavior. |
 | One user sees different data | Check role/plant/department scope and confirm all app instances use the same SQL database. |

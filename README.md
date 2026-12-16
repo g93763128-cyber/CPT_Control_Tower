@@ -27,7 +27,8 @@ Authorised administrator's local computer (separate utility)
 | `config/` | Approved department/storage-location mapping master |
 | `docs/` | Application deployment, data flow and SQL schema documentation |
 | `tests/` | Automated application and authorization regression tests |
-| `initialize_sql_schema.py` | One-time schema initializer for the existing SQL database |
+| `migrate_database.py` | Versioned, forward-only SQL schema migration runner |
+| `initialize_sql_schema.py` | Backward-compatible alias for the migration runner |
 | `provision_super_admin.py` | Initial Super Admin provisioning |
 | `run_dashboard.py` | Dashboard application launcher |
 | `requirements.txt` | Python runtime dependencies |
@@ -38,7 +39,7 @@ Authorised administrator's local computer (separate utility)
 1. JSW IT confirms that the existing SQL Server database `CPTControlTower` is available and provisions least-privilege SQL identities.
 2. IT installs Python 3.11 or newer, Microsoft ODBC Driver 18, and dependencies from `requirements.txt`.
 3. IT supplies the private `.env` file separately and places it in the project root. Do not commit it.
-4. Run `python initialize_sql_schema.py` once to create the application's tables and indexes inside the existing `CPTControlTower` database. This script does **not** create a SQL Server database.
+4. Run `python migrate_database.py` to apply pending, versioned schema migrations inside the existing `CPTControlTower` database. `python initialize_sql_schema.py` remains available as a backward-compatible alias. Neither command creates a SQL Server database.
 5. Provision the initial Super Admin with `python provision_super_admin.py --email approved.admin@jsw.in`.
 6. Start the dashboard with `python run_dashboard.py` behind the approved internal HTTPS reverse proxy.
 7. The separately maintained local importer publishes Ariba reports to the same SQL Server database. It is not installed on the application server by this repository.
@@ -48,6 +49,14 @@ Read `docs/DEPLOYMENT_AND_OPERATIONS_GUIDE.md` before deployment.
 ## SQL Server target
 
 The deployment target supplied by the project is `172.21.25.113:1433`, database `CPTControlTower`, using Microsoft ODBC Driver 18. Connection secrets are intentionally not included. IT must provide the private `.env` and dedicated least-privilege credentials securely. Do not use `sa` for normal application operation.
+
+## Database upgrade model
+
+- Schema changes are tracked in `dbo.schema_migrations` with a monotonically increasing version, migration name, source checksum, timestamp and duration.
+- Applied migration files are immutable. Future SQL changes must be added as a new `app/database/migrations/versions/vNNNN_*.py` file and registered in `app/database/migrations/__init__.py`.
+- Run migrations explicitly during an approved deployment window. Dashboard startup only verifies the schema and never runs DDL.
+- The first migration adopts the existing schema by invoking the existing idempotent schema initializer. Existing installations keep their current report data; no report rows are dropped by this migration framework.
+- The migration runner fails closed if an already-applied migration's checksum changes or the database contains a version unknown to the running release.
 
 ## Production boundaries
 
