@@ -4,7 +4,7 @@
 
 The PR-to-PO Control Tower is a SQL Server-backed dashboard. SQL Server stores the application's users, access roles, configuration, approved department mappings, report snapshots and audit/session records.
 
-**The dashboard does not import Excel.** It has no Ariba Excel upload screen, workbook-import API, or report-folder scanner. The separate `import_ariba_reports.py` programme is run by an authorised administrator from their laptop. It scans the configured OneDrive-synced source folder by default, or accepts explicit file paths / a `--folder` override, and writes validated data directly to central SQL Server.
+**The dashboard does not import Excel.** It has no Ariba Excel upload screen, workbook-import API, or report-folder scanner. Ariba report ingestion is performed by a separately maintained utility on the authorised administrator's local computer. That utility is outside this GitHub repository and publishes validated report data directly to the same central SQL Server database.
 
 ### Responsibility split
 
@@ -15,7 +15,6 @@ The PR-to-PO Control Tower is a SQL Server-backed dashboard. SQL Server stores t
 | Configure LDAP, HTTPS and runtime connection | JSW IT | Application server / reverse proxy |
 | Provision first Super Admin | IT / authorised deployment operator | Application server, one time |
 | View dashboard | Authorised JSW users | Browser |
-| Select and import Ariba workbooks | Authorised administrator | Administrator laptop, separate CLI |
 | Store and serve report data | Application | Central SQL Server |
 
 ## 2. Target environment details
@@ -32,9 +31,9 @@ The SQL password is not included in this package. Have IT create separate accoun
 
 1. **Schema identity:** temporary DDL permissions needed only to initialize/upgrade the schema. Revoke DDL permissions after successful initialization.
 2. **Web runtime identity:** only the data access permissions required by the running dashboard. No schema DDL permission.
-3. **Importer identity:** only the required read/write permissions for report snapshot tables, metadata/revision and retention operations. No general DBA permission.
+3. The separately maintained local importer requires its own least-privilege SQL identity for report snapshot writes; that utility is configured and operated outside this repository.
 
-Do not use the SQL Server `sa` account for the web application or regular importer operation. The examples use blank username/password placeholders for IT to populate privately.
+Do not use the SQL Server `sa` account for normal application operation. The separate local importer must also use its own least-privilege identity.
 
 ## 3. Application-server installation
 
@@ -48,7 +47,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-3. IT places the private `.env` file in the project root. The same `.env` is used by the dashboard and schema initializer. The importer has its own private `.env.importer` on the administrator's laptop.
+3. IT places the private `.env` file in the project root. The same `.env` is used by the dashboard and schema initializer. The separate local importer is configured independently on the administrator's computer; its files and credentials are not part of this repository.
 
 ## 4. Initialize SQL Server schema once
 
@@ -82,60 +81,23 @@ The default email in the script is `gourav.kulaste@jsw.in`, but explicitly passi
 6. Start the application:
 
 ```powershell
-.venv\Scripts\python.exe run_server.py
+.venv\Scripts\python.exe run_dashboard.py
 ```
 
 For a shared deployment, configure the approved Windows service/process supervisor so the application starts and restarts under the designated service identity. Keep logs in the protected log directory.
 
-## 6. Set up the separate administrator-side importer
+## 6. External Ariba report ingestion boundary
 
-This setup is performed on the administrator's laptop, not in the dashboard and not on each dashboard user's computer.
+The Ariba importer is maintained and executed separately on the authorised administrator's local computer. It is intentionally not included in this GitHub repository or installed on the IT application server. The importer connects directly to the existing `CPTControlTower` SQL Server database using credentials provisioned by IT.
 
-1. Copy the approved release folder to the administrator laptop, or obtain it from the internal software distribution location.
-2. Install Python 3.11 or newer and Microsoft ODBC Driver 18. The laptop must have network connectivity and firewall permission to reach `172.21.25.113:1433`.
-3. Create a virtual environment and install dependencies using the approved process. For a manual installation:
+The importer owner and IT/DBA must separately validate the local utility, workbook version, transactional publishing, duplicate detection, retention behavior and database permissions before production use. After a successful report publication, the dashboard reads the centrally stored data; dashboard users do not need the importer installed.
 
-```powershell
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
+## 7. Daily dashboard operation
 
-4. Copy `.env.importer.example` to `.env.importer`, then enter the SQL host/port/database and dedicated importer SQL identity supplied by IT. Do not use `sa`.
-5. Do not commit or email `.env.importer`; keep it local and protected.
-
-### Import one report
-
-```powershell
-.venv\Scripts\python.exe import_ariba_reports.py "C:\Users\YourUser\Downloads\Ariba_Report_16-12-2026.xlsx"
-```
-
-### Import several explicitly selected reports
-
-```powershell
-.venv\Scripts\python.exe import_ariba_reports.py `
-  "C:\Reports\Ariba_Report_15-12-2026.xlsx" `
-  "C:\Reports\Ariba_Report_16-12-2026.xlsx"
-```
-
-Use the real file paths. With no file arguments, the importer scans the configured local OneDrive-synced source folder. It does not use the OneDrive API and does not recursively scan subfolders. It does not use the dashboard. It prints each file's status and imported row counts. An identical report is marked unchanged; unsupported or invalid files fail validation rather than silently replacing a good snapshot.
-
-## 7. What happens after import
-
-1. The importer validates workbook structure and data limits.
-2. It computes a file hash and checks for an already imported report.
-3. It stages and writes the report snapshot in a database transaction.
-4. If the import fails, the previous committed snapshot remains available.
-5. On success, the importer advances the SQL data revision and applies the rolling 30-day snapshot retention policy.
-6. The dashboard reads the latest published data from SQL Server. Other users do not need the workbook or importer installed. They refresh/reload the dashboard to retrieve the newest SQL snapshot; the application also checks the central revision for refresh behavior.
-
-## 8. Daily operating routine
-
-1. Administrator downloads the official Ariba report workbook(s).
-2. Administrator opens PowerShell in the importer project folder.
-3. Administrator runs the separate importer command with the exact file path(s).
-4. Administrator checks that each intended report shows `IMPORTED` or `UNCHANGED`, and that no file shows `FAILED`.
-5. Administrator opens the dashboard and confirms the latest report date and expected row counts.
-6. Other users continue using the dashboard; they never import Excel themselves.
+1. The authorised administrator runs the separately maintained importer on their local computer according to its own operating procedure.
+2. The importer publishes validated data to the central SQL Server database.
+3. The administrator confirms the latest report date and expected row counts in SQL Server/dashboard.
+4. Dashboard users access the same centrally stored data; they never import Excel themselves.
 
 ## 9. First deployment acceptance checks
 
@@ -145,11 +107,10 @@ Complete these with IT before production sign-off:
 - [ ] Schema initializer completes and creates all required tables/indexes in `dbo`.
 - [ ] Fresh database has zero report snapshots and zero PR/PO/NFA report rows.
 - [ ] Runtime identity can read required tables and perform only approved configuration writes.
-- [ ] Import identity can publish a test report and run retention without DDL privileges.
+- [ ] The separately maintained local importer is integration-tested with an approved workbook and least-privilege SQL identity.
 - [ ] LDAP login works for the provisioned Super Admin and sample department users.
 - [ ] Department scope and role permissions are enforced server-side.
-- [ ] Test import appears in SQL Server and dashboard; a second user sees the same latest report.
-- [ ] Duplicate report is detected as unchanged; invalid workbook does not damage the last good snapshot.
+- [ ] A report published by the separately maintained importer appears in SQL Server and dashboard; a second user sees the same latest report.
 - [ ] HTTPS, secure cookies, reverse proxy, internal DNS, backups and restore are verified.
 - [ ] Load test reflects the expected concurrent-user target (200–300 users if required).
 
@@ -163,23 +124,21 @@ The DBA must include `CPTControlTower` in the corporate SQL Server backup and re
 
 | Symptom | Likely check |
 |---|---|
-| Schema initialization says missing `.env` | Copy `.env.example` to `.env` and configure the existing SQL Server database connection. |
+| Schema initialization says missing `.env` | Ask IT to place the separately supplied private `.env` in the project root and configure the existing SQL Server database connection. |
 | ODBC driver not found | Install the approved 64-bit Microsoft ODBC Driver 18 matching Python architecture. |
 | Login timeout / server unavailable | Check internal routing, firewall from the host/laptop to TCP 1433, SQL service and server name. |
 | Login failed | Confirm SQL authentication mode, account enabled, password, database access and account lockout. |
 | Schema identity default schema error | DBA must set the identity's default schema to `dbo`. |
 | Dashboard reports missing schema | Run the one-time initializer using the same `.env` as the dashboard; verify the configured SQL identity can access all required tables. |
 | LDAP login fails | Check LDAP host, port 636, TLS certificate trust, base DN, domain and network route with IT. |
-| Importer says `.env.importer` missing | Copy `.env.importer.example` to `.env.importer` and configure the dedicated import account. |
-| Workbook validation fails | Confirm the source is the supported Ariba export and that required worksheets/headers are present. |
-| Import succeeds but dashboard appears old | Confirm the report date in SQL `snapshot_runs`, check dashboard API responses and reload; ask IT to inspect data revision and cache behavior. |
+| Dashboard appears to show old data after a report publication | Confirm the report date in SQL `snapshot_runs`, check dashboard API responses and reload; ask IT to inspect data revision and cache behavior. |
 | One user sees different data | Check role/plant/department scope and confirm all app instances use the same SQL database. |
 
 ## 12. Security reminders
 
 - Never put SQL passwords, LDAP bind credentials, certificates, report workbooks, employee data, exports or logs in Git.
 - Never use `sa` for normal application or importer connections.
-- Do not share `.env` or `.env.importer` in the source ZIP.
+- Do not share the private `.env` in the source ZIP. The separate local importer has its own private configuration outside this repository.
 - Use dedicated service identities and least privilege.
 - Keep SQL Server encryption enabled and certificate validation on.
 - Use approved internal HTTPS, secure cookies, firewall controls and audit logging.

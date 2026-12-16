@@ -160,11 +160,3 @@ def test_pr_detail_scopes_current_po_and_po_history():
     assert "_append_department_pair_scope(po_creator_where,po_creator_args,'',po_table=True)" in section
 
 
-def test_importer_defaults_to_configured_onedrive_folder():
-    from pathlib import Path
-    source=(Path(__file__).resolve().parents[1]/'import_ariba_reports.py').read_text(encoding='utf-8')
-    assert 'JSW_ARIBA_SOURCE_DIR' in source
-    assert r'C:\Users\1105520\OneDrive - JSW\PO_Database' in source
-    assert 'nargs="*"' in source
-    assert 'p.suffix.lower() in {".xlsx", ".xlsm"}' in source
-    assert 'p.name.startswith(("~$", "."))' in source

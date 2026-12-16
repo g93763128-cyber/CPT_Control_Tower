@@ -1,4 +1,8 @@
 """Initialize/upgrade application tables inside the existing SQL Server database.
+
+This script never creates a SQL Server database. It reads the same private
+project .env file as the dashboard so the target server/database is configured
+in one place.
 """
 from __future__ import annotations
 
@@ -11,7 +15,7 @@ ENV_FILE = BASE_DIR / ".env"
 
 def main() -> int:
     if not ENV_FILE.is_file():
-        print("Missing .env. Copy .env.example to .env and configure the existing SQL Server database supplied by JSW IT.", file=sys.stderr)
+        print("Missing .env. Place the private .env supplied by JSW IT in the project root and configure the existing SQL Server database.", file=sys.stderr)
         return 2
     try:
         from dotenv import load_dotenv

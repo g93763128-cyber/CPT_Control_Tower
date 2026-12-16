@@ -1,63 +1,60 @@
 # JSW PR-to-PO Control Tower
 
-Internal JSW procurement dashboard. **Microsoft SQL Server is the only production data store and the single source of truth.** The web dashboard is for viewing and administration; Ariba Excel ingestion is a separate administrator-side command-line program.
+Internal JSW procurement dashboard. **Microsoft SQL Server is the production data store and single source of truth.** This repository contains the dashboard application and its IT deployment components. The Ariba Excel importer is maintained and operated separately on the authorised administrator's local computer; it is not distributed in this repository.
 
-## Architecture at a glance
+## Architecture
 
 ```text
-IT one-time setup
-  └─ SQL Server database + complete schema + approved department master
-       ├─ Dashboard web application (read / authorised configuration writes)
-       │    └─ LDAP authentication and server-side role/department scope
-       └─ Separate administrator laptop importer
-            └─ Configured OneDrive-synced folder or explicitly selected .xlsx/.xlsm files
-                 └─ validated transactional writes to SQL Server
+JSW IT application server
+  ├─ FastAPI dashboard (run_dashboard.py)
+  ├─ LDAP authentication and server-side role/department scope
+  └─ Existing SQL Server database: CPTControlTower
+
+Authorised administrator's local computer (separate utility)
+  └─ Ariba report importer ── validated report data ──> same CPTControlTower database
 ```
 
-- The initial SQL database contains the application tables, indexes, default settings, approved mapping master, and empty Ariba snapshot tables.
-- There is **no Excel upload, import, or folder-scanning control or endpoint in the dashboard frontend**.
-- The importer is `import_ariba_reports.py`. It runs separately on an authorised administrator's laptop, scans the configured local OneDrive-synced folder by default, and also accepts explicit file paths or a `--folder` override. It does not send workbooks through the web application.
-- All dashboard users read PR/PO report data from SQL Server. A successful import advances the central data revision so the dashboard can refresh against the newly published snapshot.
+- The dashboard has no Excel upload, import, or folder-scanning control or endpoint.
+- All dashboard users read PR/PO data from the same central SQL Server database.
+- The local importer is a separately maintained utility and is not part of this source package or GitHub repository.
+- The initial schema contains application tables and approved department mappings; report tables remain empty until the separate importer publishes the first report.
 
-## Folder map
+## Repository contents
 
 | Path | Purpose |
 |---|---|
-| `app/` | FastAPI application, APIs, authentication, SQL access and static dashboard |
+| `app/` | FastAPI application, APIs, authentication, SQL access and dashboard assets |
 | `config/` | Approved department/storage-location mapping master |
-| `sql_loader/` | Workbook validation, transformation and transactional SQL import; used only by the standalone importer |
-| `initialize_sql_schema.py` | One-time schema and approved department-master initializer |
-| `provision_super_admin.py` | One-time initial Super Admin provisioning |
-| `run_server.py` | Shared web application launcher |
-| `run_dashboard.py` | Local loopback testing launcher |
-| `import_ariba_reports.py` | Separate administrator-side Ariba importer |
-| `.env.example` | Single private SQL Server and web-runtime configuration template (IT supplies the real `.env` separately) |
-| `.env.importer.example` | Private importer SQL identity template |
-| `docs/` | Deployment, schema, import and troubleshooting guides |
+| `docs/` | Application deployment, data flow and SQL schema documentation |
+| `tests/` | Automated application and authorization regression tests |
+| `initialize_sql_schema.py` | One-time schema initializer for the existing SQL database |
+| `provision_super_admin.py` | Initial Super Admin provisioning |
+| `run_dashboard.py` | Dashboard application launcher |
+| `requirements.txt` | Python runtime dependencies |
+| `pytest.ini` | Test configuration |
 
-## Quick start
+## Deployment outline
 
-Read `docs/DEPLOYMENT_AND_OPERATIONS_GUIDE.md` before running the application. The short sequence is:
+1. JSW IT confirms that the existing SQL Server database `CPTControlTower` is available and provisions least-privilege SQL identities.
+2. IT installs Python 3.11 or newer, Microsoft ODBC Driver 18, and dependencies from `requirements.txt`.
+3. IT supplies the private `.env` file separately and places it in the project root. Do not commit it.
+4. Run `python initialize_sql_schema.py` once to create the application's tables and indexes inside the existing `CPTControlTower` database. This script does **not** create a SQL Server database.
+5. Provision the initial Super Admin with `python provision_super_admin.py --email approved.admin@jsw.in`.
+6. Start the dashboard with `python run_dashboard.py` behind the approved internal HTTPS reverse proxy.
+7. The separately maintained local importer publishes Ariba reports to the same SQL Server database. It is not installed on the application server by this repository.
 
-1. IT creates/approves the SQL Server database and dedicated SQL identities.
-2. IT installs the dependencies from `requirements.txt` and provides the private `.env` separately.
-3. Run `python initialize_sql_schema.py` once to create application tables inside the existing `CPTControlTower` database. This does not create a SQL Server database.
-4. Provision the initial Super Admin with `python provision_super_admin.py --email approved.admin@jsw.in`.
-5. Start the web application with `python run_server.py` behind the approved HTTPS reverse proxy.
-6. On the administrator laptop, install the dependencies, configure `.env.importer`, and run `import_ariba_reports.py` to scan the configured OneDrive-synced report folder.
+Read `docs/DEPLOYMENT_AND_OPERATIONS_GUIDE.md` before deployment.
 
-The report tables are intentionally empty after step 3 until the administrator imports the first report.
+## SQL Server target
 
-## SQL Server connection information
+The deployment target supplied by the project is `172.21.25.113:1433`, database `CPTControlTower`, using Microsoft ODBC Driver 18. Connection secrets are intentionally not included. IT must provide the private `.env` and dedicated least-privilege credentials securely. Do not use `sa` for normal application operation.
 
-The supplied target is `172.21.25.113:1433`, database `CPTControlTower`, using Microsoft ODBC Driver 18. Connection secrets are intentionally not included in this ZIP. Ask JSW IT/DBA for separate least-privilege identities for schema initialization, web runtime, and importer writes. Do not use `sa` as the normal application or importer identity.
+## Production boundaries
 
-## Important production boundaries
-
-- Production backend is SQL Server. SQLite is supported only by the automated unit-test adapter.
-- The web application must not be exposed directly to the public internet. IT must configure internal DNS, HTTPS termination, secure cookies, firewall rules and certificate trust.
-- The current server launcher uses one ASGI worker. The 200–300 concurrent-user target is **not load-certified** by the unit test suite; conduct a representative load test in the JSW environment before production approval.
-- SQL Server connectivity, LDAP integration, the exact Ariba workbook version, and production HTTPS have not been verified by this source package's local test run.
+- Production backend is Microsoft SQL Server. SQLite is used only by automated unit tests.
+- Do not expose the application directly to the public internet. IT must configure internal DNS, HTTPS termination, secure cookies, firewall rules and certificate trust.
+- The current launcher uses one ASGI worker. The 200–300 concurrent-user target is not load-certified; conduct a representative load test in the JSW environment.
+- Live SQL Server connectivity, JSW LDAP integration, production HTTPS and the separate local importer integration have not been verified by the repository's unit tests.
 
 ## Tests
 
@@ -69,11 +66,10 @@ From the project root:
 
 Tests use a test-only SQLite adapter. Passing tests do not replace integration testing against the target SQL Server and JSW Active Directory.
 
-
 ## Canonical role model
 
 - `SUPER_ADMIN`: full application administration and all-data access.
 - `ALL_DEPARTMENT`: organization-wide read-only access, including authorized Excel exports.
 - `USER_DEPARTMENT`: read-only access and exports limited server-side to approved plant + storage-location pairs for the assigned department.
 
-Administrative API routes are denied to both non-Super-Admin roles. Role/department/plant-scope changes revoke existing sessions. See `docs/DEPLOYMENT_AND_OPERATIONS_GUIDE.md` for the complete permission matrix.
+Administrative API routes are denied to both non-Super-Admin roles. Role/department/plant-scope changes revoke existing sessions. See `docs/DEPLOYMENT_AND_OPERATIONS_GUIDE.md` for the permission boundary.

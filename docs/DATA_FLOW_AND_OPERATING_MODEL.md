@@ -10,7 +10,7 @@
 flowchart TD
     DBA[JSW DBA / IT] --> DB[(CPTControlTower SQL Server)]
     INIT[One-time schema initializer] --> DB
-    ADMIN[Authorised administrator laptop] -->|explicit file paths| CLI[Standalone import_ariba_reports.py]
+    ADMIN[Authorised administrator laptop] -->|explicit file paths| CLI[Separately maintained local importer]
     CLI -->|validate + transactional publish| DB
     BROWSER[Authorised users' browsers] --> WEB[Dashboard web application]
     WEB -->|LDAP identity + role scope| AD[JSW Active Directory]
@@ -55,7 +55,7 @@ flowchart TD
 
 ## Important limitation
 
-The dashboard is snapshot-based, not a live connection to Ariba. Data changes only when the administrator publishes a new report through the standalone importer. The SQL database is central; the Excel workbook is only the input file for the separate import programme.
+The dashboard is snapshot-based, not a live connection to Ariba. Data changes only when the separately maintained local importer publishes a new report to SQL Server. The SQL database is central; the Excel workbook is only an input to that external utility.
 
 ## Vertical & Owners: complete workload Excel export
 
