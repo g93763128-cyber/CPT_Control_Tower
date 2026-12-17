@@ -18,9 +18,6 @@ def main() -> int:
         print("Missing python-dotenv. Install requirements.txt first.", file=sys.stderr)
         return 2
 
-    if __import__("os").getenv("JSW_DATABASE_BACKEND", "sqlserver").strip().lower() != "sqlserver":
-        print("Database migrations are restricted to the SQL Server deployment backend.", file=sys.stderr)
-        return 2
     try:
         from app.database.migrations import run_migrations
         result = run_migrations()

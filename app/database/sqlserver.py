@@ -377,9 +377,14 @@ def _connection_string():
     trust_cert = os.getenv("JSW_SQLSERVER_TRUST_CERT", "no").strip().lower()
     if encrypt != "yes":
         raise DatabaseConfigurationError("SQL Server connections must use encryption (JSW_SQLSERVER_ENCRYPT=yes).")
-    if trust_cert != "no":
-        raise DatabaseConfigurationError("SQL Server certificate validation must remain enabled (JSW_SQLSERVER_TRUST_CERT=no).")
-    parts = [f"DRIVER={_odbc_value(driver)}", f"SERVER={_odbc_value(server_endpoint)}", f"DATABASE={_odbc_value(database)}", "TrustServerCertificate=no"]
+    if trust_cert not in ("yes", "no"):
+        raise DatabaseConfigurationError("JSW_SQLSERVER_TRUST_CERT must be 'yes' or 'no'.")
+    parts = [
+        f"DRIVER={_odbc_value(driver)}",
+        f"SERVER={_odbc_value(server_endpoint)}",
+        f"DATABASE={_odbc_value(database)}",
+        f"TrustServerCertificate={trust_cert}",
+    ]
     if auth == "windows":
         parts.append("Trusted_Connection=yes")
     elif auth == "sql":
@@ -391,7 +396,6 @@ def _connection_string():
         raise DatabaseConfigurationError("JSW_SQLSERVER_AUTH must be 'windows' or 'sql'.")
     parts.append("Encrypt=yes")
     return ";".join(parts) + ";"
-
 
 _ENGINE = None
 
