@@ -22,10 +22,13 @@ The PR-to-PO Control Tower is a SQL Server-backed dashboard. SQL Server stores t
 The SQL Server endpoint supplied for this deployment is:
 
 - Host: `172.21.25.113`
+- SQL Server name: `STEELDNA` (verified by a live connection)
 - Port: `1433`
 - Database: `CPTControlTower`
 - Driver: `ODBC Driver 18 for SQL Server`
-- Encryption: enabled; certificate validation enabled (`TrustServerCertificate=no`)
+- Encryption: enabled; certificate validation is temporarily bypassed (`TrustServerCertificate=yes`) because the current SQL Server certificate is expired or not yet valid.
+
+`TrustServerCertificate=yes` encrypts traffic but skips server certificate validation. Use it only as a temporary, IT-approved workaround; have the DBA renew or correct the SQL Server certificate and then set `JSW_SQLSERVER_TRUST_CERT=no`.
 
 The SQL password is not included in this package. Have IT create separate accounts and provide credentials securely:
 
@@ -33,7 +36,7 @@ The SQL password is not included in this package. Have IT create separate accoun
 2. **Web runtime identity:** only the data access permissions required by the running dashboard. No schema DDL permission.
 3. The separately maintained local importer requires its own least-privilege SQL identity for report snapshot writes; that utility is configured and operated outside this repository.
 
-Do not use the SQL Server `sa` account for normal application operation. The separate local importer must also use its own least-privilege identity.
+Do not use the SQL Server `sa` account for normal application operation. If IT explicitly approves a temporary exception, `JSW_SQLSERVER_ALLOW_SA=yes` is required in the private `.env`; this grants the application the `sa` account's unrestricted SQL Server privileges. Remove the exception and switch to a dedicated least-privilege identity as soon as possible. The separate local importer must also use its own least-privilege identity.
 
 ## 3. Application-server installation
 
@@ -52,7 +55,7 @@ python -m venv .venv
 ## 4. Apply SQL Server schema migrations
 
 1. Ask the DBA to confirm that the existing database `CPTControlTower` is available. The application does not create a SQL Server database.
-2. Configure the SQL connection once in `.env` (host, port, existing database name, authentication mode and credentials supplied by IT). The dashboard and migration runner read these same settings. Keep `JSW_SQLSERVER_DRIVER=ODBC Driver 18 for SQL Server`, `JSW_SQLSERVER_ENCRYPT=yes`, and `JSW_SQLSERVER_TRUST_CERT=no` unless IT's certificate design requires an approved change.
+2. Configure the SQL connection once in `.env` (host, port, existing database name, authentication mode and credentials supplied by IT). The dashboard and migration runner read these same settings. Keep `JSW_SQLSERVER_DRIVER=ODBC Driver 18 for SQL Server` and `JSW_SQLSERVER_ENCRYPT=yes`. Set `JSW_SQLSERVER_TRUST_CERT=yes` only for the approved temporary workaround described above; restore `no` after the certificate is renewed or corrected.
 3. Confirm the configured SQL identity has `dbo` as its default schema and the required table/index creation permissions for the pending migrations.
 4. During an approved deployment window, run:
 

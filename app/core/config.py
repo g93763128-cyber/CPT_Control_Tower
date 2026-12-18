@@ -75,8 +75,9 @@ def validate_production_settings(environ: dict[str, str] | None = None) -> None:
         errors.append("JSW_DATABASE_BACKEND must be sqlserver")
     if values.get("JSW_SQLSERVER_ENCRYPT", "yes").strip().lower() != "yes":
         errors.append("JSW_SQLSERVER_ENCRYPT must be yes")
-    if values.get("JSW_SQLSERVER_TRUST_CERT", "no").strip().lower() != "no":
-        errors.append("JSW_SQLSERVER_TRUST_CERT must be no in production")
+    trust_cert = values.get("JSW_SQLSERVER_TRUST_CERT", "no").strip().lower()
+    if trust_cert not in {"yes", "no"}:
+        errors.append("JSW_SQLSERVER_TRUST_CERT must be yes or no")
     sql_auth = values.get("JSW_SQLSERVER_AUTH", "windows").strip().lower()
     if sql_auth not in {"windows", "sql"}:
         errors.append("JSW_SQLSERVER_AUTH must be windows or sql")
@@ -84,8 +85,11 @@ def validate_production_settings(environ: dict[str, str] | None = None) -> None:
         username = values.get("JSW_SQLSERVER_USERNAME", "").strip()
         if not username or not values.get("JSW_SQLSERVER_PASSWORD", ""):
             errors.append("Production SQL authentication requires a provisioned runtime identity")
-        if username.casefold() == "sa":
-            errors.append("The SQL Server sa account cannot be used by the production application")
+        if username.casefold() == "sa" and not enabled("JSW_SQLSERVER_ALLOW_SA"):
+            errors.append(
+                "Production use of the SQL Server sa account requires "
+                "JSW_SQLSERVER_ALLOW_SA=yes as an explicit IT-approved exception"
+            )
     if values.get("JSW_AUTH_PROVIDER", "ldap").strip().lower() != "ldap":
         errors.append("JSW_AUTH_PROVIDER must be ldap in production")
     if not enabled("JSW_LDAP_ENABLED"):
