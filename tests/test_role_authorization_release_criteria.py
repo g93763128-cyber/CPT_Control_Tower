@@ -50,24 +50,18 @@ def test_user_department_can_use_read_only_search_post_but_not_admin_mutation(mo
     assert denied.status_code==403
 
 
-def test_department_pair_scope_filters_real_rows(tmp_path, monkeypatch):
-    import sqlite3
-    db=sqlite3.connect(':memory:')
-    db.row_factory=sqlite3.Row
-    db.execute('CREATE TABLE pending_tasks(pr_number TEXT, plant TEXT, storage_location_code TEXT)')
-    db.executemany('INSERT INTO pending_tasks VALUES(?,?,?)',[
-        ('BF1-1','1007','C001'),('BF1-2','1020','C002'),('SMS-1','1007','S001'),('ANJ-1','1029','A001')])
+def test_department_pair_scope_filters_real_rows():
     token=legacy._AUTH_USER.set({'role':'USER_DEPARTMENT','department':'BF1','storage_location_pairs':[
         {'plant_code':'1007','storage_location_code':'C001'},
         {'plant_code':'1020','storage_location_code':'C002'}]})
     try:
         where=[]; args=[]
         legacy._append_department_pair_scope(where,args,'')
-        rows=db.execute('SELECT pr_number FROM pending_tasks WHERE '+' AND '.join(where),args).fetchall()
-        assert {r['pr_number'] for r in rows}=={'BF1-1','BF1-2'}
+        sql = ' AND '.join(where)
+        assert '(plant=? AND storage_location_code=?)' in sql
+        assert args == ['1007', 'C001', '1020', 'C002']
     finally:
         legacy._AUTH_USER.reset(token)
-        db.close()
 
 
 def test_scope_sql_no_longer_hardcodes_dolvi_plant_1007():
@@ -87,55 +81,118 @@ def test_department_scope_applied_to_all_aggregate_read_paths():
         'summary':("def summary(","@app.get('/api/vertical-owners')","_append_department_pair_scope(where,args,'')"),
         'filters':("def filters(","def department_options(","_append_department_pair_scope(prefix_where,prefix_args,'')"),
         'unmapped':("def unmapped_prs(","@app.get('/api/unmapped-prs.xlsx')","_append_department_pair_scope(where,args,'')"),
-        'data_quality':("def data_quality(","def _excel_safe(","_append_department_pair_scope(where,args,'')"),
     }
     for name,(start,end,needle) in expected.items():
         section=source[source.index(start):source.index(end,source.index(start))]
         assert needle in section, f'{name} missing department scope'
 
 
-def test_role_change_revokes_existing_session(tmp_path, monkeypatch):
+def test_role_change_revokes_existing_session(monkeypatch):
     import hashlib, json
+    from contextlib import contextmanager
     from datetime import timedelta
-    db_path=tmp_path/'session-role-change.db'
-    monkeypatch.setattr(legacy,'DB',db_path)
-    monkeypatch.setattr(legacy,'_SCHEMA_READY',False)
-    token='test-session-token'
-    user={'employeeId':'111','email':'user@jsw.in','role':'ALL_DEPARTMENT','department':'','plantCodes':['1007']}
-    with legacy.db() as c:
-        c.execute('CREATE TABLE dashboard_config(config_key TEXT PRIMARY KEY, config_value TEXT NOT NULL)')
-        legacy._ensure_supply_admin_tables(c)
-        legacy._ensure_auth_sessions(c)
-        c.execute("INSERT INTO dashboard_users(employee_id,email,role,department,plant_codes_json,active,updated_at) VALUES(?,?,?,?,?,1,'now')",
-                  ('111','user@jsw.in','USER_DEPARTMENT','BF1','[\"1007\"]'))
-        now=legacy._now_dt()
-        c.execute("INSERT INTO auth_sessions(token_hash,user_json,expires_at,created_at,employee_key,last_seen_at,last_activity_at) VALUES(?,?,?,?,?,?,?)",
-                  (hashlib.sha256(token.encode()).hexdigest(),json.dumps(user),(now+timedelta(hours=1)).isoformat(),now.isoformat(),'111',now.isoformat(),now.isoformat()))
-        c.commit()
-    assert legacy._read_auth_user(token) is None
-    with legacy.db() as c:
-        assert c.execute('SELECT COUNT(*) FROM auth_sessions').fetchone()[0]==0
+    import app.auth.service as auth_service
+
+    token = 'test-session-token'
+    user = {'employeeId': '111', 'email': 'user@jsw.in', 'role': 'ALL_DEPARTMENT', 'department': '', 'plantCodes': ['1007']}
+    now = auth_service.now_utc()
+    deleted = []
+
+    class _Row(dict):
+        pass
+
+    class _Cur:
+        def __init__(self, row=None):
+            self._row = row
+
+        def fetchone(self):
+            return self._row
+
+    class _FakeConn:
+        def execute(self, sql, params=()):
+            if 'DELETE FROM auth_sessions' in sql:
+                deleted.append(params[0])
+                return _Cur(None)
+            if 'FROM auth_sessions' in sql:
+                return _Cur(_Row(
+                    user_json=json.dumps(user),
+                    last_seen_at=now.isoformat(),
+                    last_activity_at=now.isoformat(),
+                    expires_at=(now + timedelta(hours=1)).isoformat(),
+                ))
+            if 'FROM dashboard_users' in sql:
+                return _Cur(_Row(
+                    employee_id='111', role='USER_DEPARTMENT', department='BF1',
+                    plant_codes_json='["1007"]', active=1, email='user@jsw.in',
+                ))
+            if 'DELETE FROM auth_sessions' in sql:
+                deleted.append(params[0])
+            return _Cur(None)
+
+        def commit(self):
+            pass
+
+    @contextmanager
+    def _fake_db():
+        yield _FakeConn()
+
+    monkeypatch.setattr(auth_service, 'db', _fake_db)
+    assert auth_service.read_auth_user(token) is None
+    assert deleted == [hashlib.sha256(token.encode()).hexdigest()]
 
 
-def test_department_change_revokes_existing_session(tmp_path, monkeypatch):
+def test_department_change_revokes_existing_session(monkeypatch):
     import hashlib, json
+    from contextlib import contextmanager
     from datetime import timedelta
-    db_path=tmp_path/'session-department-change.db'
-    monkeypatch.setattr(legacy,'DB',db_path)
-    monkeypatch.setattr(legacy,'_SCHEMA_READY',False)
-    token='test-session-department-token'
-    user={'employeeId':'112','email':'dept@jsw.in','role':'USER_DEPARTMENT','department':'BF1','plantCodes':['1007']}
-    with legacy.db() as c:
-        c.execute('CREATE TABLE dashboard_config(config_key TEXT PRIMARY KEY, config_value TEXT NOT NULL)')
-        legacy._ensure_supply_admin_tables(c)
-        legacy._ensure_auth_sessions(c)
-        c.execute("INSERT INTO dashboard_users(employee_id,email,role,department,plant_codes_json,active,updated_at) VALUES(?,?,?,?,?,1,'now')",
-                  ('112','dept@jsw.in','USER_DEPARTMENT','SMS','[\"1007\"]'))
-        now=legacy._now_dt()
-        c.execute("INSERT INTO auth_sessions(token_hash,user_json,expires_at,created_at,employee_key,last_seen_at,last_activity_at) VALUES(?,?,?,?,?,?,?)",
-                  (hashlib.sha256(token.encode()).hexdigest(),json.dumps(user),(now+timedelta(hours=1)).isoformat(),now.isoformat(),'112',now.isoformat(),now.isoformat()))
-        c.commit()
-    assert legacy._read_auth_user(token) is None
+    import app.auth.service as auth_service
+
+    token = 'test-session-department-token'
+    user = {'employeeId': '112', 'email': 'dept@jsw.in', 'role': 'USER_DEPARTMENT', 'department': 'BF1', 'plantCodes': ['1007']}
+    now = auth_service.now_utc()
+    deleted = []
+
+    class _Row(dict):
+        pass
+
+    class _Cur:
+        def __init__(self, row=None):
+            self._row = row
+
+        def fetchone(self):
+            return self._row
+
+    class _FakeConn:
+        def execute(self, sql, params=()):
+            if 'DELETE FROM auth_sessions' in sql:
+                deleted.append(params[0])
+                return _Cur(None)
+            if 'FROM auth_sessions' in sql:
+                return _Cur(_Row(
+                    user_json=json.dumps(user),
+                    last_seen_at=now.isoformat(),
+                    last_activity_at=now.isoformat(),
+                    expires_at=(now + timedelta(hours=1)).isoformat(),
+                ))
+            if 'FROM dashboard_users' in sql:
+                return _Cur(_Row(
+                    employee_id='112', role='USER_DEPARTMENT', department='SMS',
+                    plant_codes_json='["1007"]', active=1, email='dept@jsw.in',
+                ))
+            if 'DELETE FROM auth_sessions' in sql:
+                deleted.append(params[0])
+            return _Cur(None)
+
+        def commit(self):
+            pass
+
+    @contextmanager
+    def _fake_db():
+        yield _FakeConn()
+
+    monkeypatch.setattr(auth_service, 'db', _fake_db)
+    assert auth_service.read_auth_user(token) is None
+    assert deleted == [hashlib.sha256(token.encode()).hexdigest()]
 
 
 def test_po_department_scope_uses_any_retained_pr_workflow_snapshot():

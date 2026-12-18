@@ -8,23 +8,13 @@ import os, csv, io, re, json, zipfile, hashlib, datetime, threading, sys, secret
 from contextlib import contextmanager
 from starlette.concurrency import run_in_threadpool
 
-# Load LDAP authentication once at application startup. Keep import failures
-# separate from authentication failures so the login handler cannot crash with
-# UnboundLocalError while trying to catch an exception that was never imported.
-_LDAP_IMPORT_ERROR = None
-try:
-    from app.auth.ldap_auth import authenticate as _ldap_authenticate, LDAPAuthenticationError
-except Exception as _ldap_exc:
-    _LDAP_IMPORT_ERROR = _ldap_exc
-    class LDAPAuthenticationError(Exception):
-        pass
-
-    def _ldap_authenticate(email, password):
-        raise LDAPAuthenticationError(
-            "LDAP authentication module could not be loaded. Check server dependencies and application logs."
-        ) from _LDAP_IMPORT_ERROR
-
-_auth_logger = logging.getLogger("jsw.auth")
+from app.auth.service import (
+    AUTH_USER as _AUTH_USER,
+    SESSION_HEARTBEAT_INTERVAL_SECONDS,
+    SESSION_IDLE_TIMEOUT_SECONDS,
+    SESSION_NETWORK_TIMEOUT_SECONDS,
+    read_auth_user as _read_auth_user,
+)
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
@@ -33,37 +23,14 @@ from openpyxl.formatting.rule import CellIsRule
 from app.services.department_master import ensure_department_master, lookup_department, MASTER_VERSION as DEPARTMENT_MASTER_VERSION
 from app.auth.permissions import normalize_role
 
-# Resolve bundled read-only application assets separately from per-user writable data.
 if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
     BASE=Path(sys._MEIPASS)
 else:
     BASE=Path(__file__).resolve().parents[1]
-# Test-only local SQLite adapter path; production connections use SQL Server.
-DATA_DIR=Path(os.environ.get('JSW_DATA_DIR', str(BASE/'PO_Database'))).expanduser().resolve()
-DB=DATA_DIR/'_test_only.sqlite'
 app=FastAPI(title='JSW PR-to-PO Control Tower',version='1.0.0',docs_url=None,redoc_url=None,openapi_url=None)
 BUILD_ID='JSW-PRPO-SQL-MIGRATIONS-16DEC2026'
 
-# -------------------- Authentication / server-side session boundary --------------------
-# LDAP-only authentication. Application roles are assigned separately after
-# the first Super Admin is provisioned through the approved admin process.
-_AUTH_PROVIDER = os.getenv('JSW_AUTH_PROVIDER', 'ldap').strip().lower()
-_AUTH_USER = contextvars.ContextVar('jsw_auth_user', default=None)
 _BF1_STORAGE_LOCATIONS = ('CS-BF MECH','CS-BF INST','CS-BF ELT','CS-BF-OPR','SUB-BF ELT &INST')
-
-# Ariba Excel ingestion is handled by the separate administrator-side importer utility.
-
-
-# One active browser session per employee. Heartbeat checks connectivity;
-# authenticated API calls update the inactivity clock.
-SESSION_NETWORK_TIMEOUT_SECONDS = 5 * 60
-SESSION_IDLE_TIMEOUT_SECONDS = 30 * 60
-SESSION_HEARTBEAT_INTERVAL_SECONDS = 30
-LOGIN_WINDOW_SECONDS = 300
-LOGIN_MAX_ATTEMPTS = 8
-LOGIN_MAX_IP_ATTEMPTS = 40
-_LOGIN_ATTEMPTS = {}
-_LOGIN_ATTEMPTS_LOCK = threading.Lock()
 _SCHEMA_READY = False
 def _now_dt():
     return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
@@ -88,254 +55,10 @@ def _ensure_auth_sessions(c, *, prune_expired=False):
         c.execute("DELETE FROM auth_sessions WHERE expires_at<=? OR COALESCE(last_seen_at,created_at) < ? OR COALESCE(last_activity_at,created_at) < ?", (now.isoformat(), network_cutoff, idle_cutoff))
 
 
-def _read_auth_user(token, *, touch_activity=False, touch_heartbeat=False):
-    if not token:
-        return None
-    digest = hashlib.sha256(token.encode('utf-8')).hexdigest()
-    now = _now_dt()
-    network_cutoff = (now - datetime.timedelta(seconds=SESSION_NETWORK_TIMEOUT_SECONDS)).isoformat()
-    idle_cutoff = (now - datetime.timedelta(seconds=SESSION_IDLE_TIMEOUT_SECONDS)).isoformat()
-    with db() as c:
-        _ensure_auth_sessions(c)
-        row = c.execute('SELECT user_json,last_seen_at,last_activity_at,expires_at FROM auth_sessions WHERE token_hash=?', (digest,)).fetchone()
-        if not row:
-            return None
-        if (str(row['expires_at'] or '') <= now.isoformat() or
-                str(row['last_seen_at'] or '') < network_cutoff or
-                str(row['last_activity_at'] or '') < idle_cutoff):
-            c.execute('DELETE FROM auth_sessions WHERE token_hash=?', (digest,))
-            c.commit()
-            return None
-        try:
-            user = json.loads(row['user_json'])
-        except Exception:
-            return None
-        # The employee registry is authoritative. A role, department, plant-scope,
-        # or active-status change invalidates the old session on its next request.
-        employee_id = str(user.get('employeeId') or '').strip()
-        email = str(user.get('email') or '').strip().lower()
-        account = c.execute(
-            "SELECT employee_id,role,department,plant_codes_json,active,email FROM dashboard_users "
-            "WHERE LOWER(TRIM(employee_id))=LOWER(TRIM(?)) OR LOWER(TRIM(email))=LOWER(TRIM(?)) LIMIT 1",
-            (employee_id, email)
-        ).fetchone()
-        if not account or not bool(account['active']):
-            c.execute('DELETE FROM auth_sessions WHERE token_hash=?', (digest,))
-            c.commit()
-            return None
-        try:
-            current_plants = json.loads(account['plant_codes_json'] or '[]')
-        except Exception:
-            current_plants = []
-        current_role = str(account['role']).upper()
-        scope_changed = (current_role == 'USER_DEPARTMENT' and
-                         str(account['department'] or '') != str(user.get('department') or ''))
-        plant_scope_changed = (current_role != 'SUPER_ADMIN' and
-                               sorted(map(str, current_plants)) != sorted(map(str, user.get('plantCodes') or [])))
-        if current_role != str(user.get('role') or '').upper() or scope_changed or plant_scope_changed:
-            c.execute('DELETE FROM auth_sessions WHERE token_hash=?', (digest,))
-            c.commit()
-            return None
-        stamp = now.isoformat()
-        if touch_heartbeat:
-            c.execute('UPDATE auth_sessions SET last_seen_at=? WHERE token_hash=?', (stamp, digest))
-            c.commit()
-        elif touch_activity:
-            c.execute('UPDATE auth_sessions SET last_seen_at=?,last_activity_at=? WHERE token_hash=?', (stamp, stamp, digest))
-            c.commit()
-        return user
-
-def _find_dashboard_account(identity, ad_email):
-    with db() as c:
-        _ensure_supply_admin_tables(c)
-        email_candidates = [ad_email, identity.email,
-                            *(x for x in (identity.identities or []) if '@' in str(x))]
-        seen=set()
-        for candidate in email_candidates:
-            candidate=str(candidate or '').strip()
-            if not candidate or candidate.casefold() in seen:
-                continue
-            seen.add(candidate.casefold())
-            row = c.execute(
-                """SELECT employee_id,display_name,role,department,plant_codes_json,active,email
-                   FROM dashboard_users
-                   WHERE LOWER(TRIM(email))=LOWER(TRIM(?))
-                   LIMIT 1""", (candidate,)
-            ).fetchone()
-            if row:
-                return row
-        employee_candidates=[identity.employee_no, identity.username, *list(identity.identities or [])]
-        seen.clear()
-        for candidate in employee_candidates:
-            candidate=str(candidate or '').strip()
-            if not candidate or candidate.casefold() in seen:
-                continue
-            seen.add(candidate.casefold())
-            row=c.execute(
-                """SELECT employee_id,display_name,role,department,plant_codes_json,active,email
-                   FROM dashboard_users
-                   WHERE LOWER(TRIM(employee_id))=LOWER(TRIM(?))
-                   LIMIT 1""",(candidate,)
-            ).fetchone()
-            if row:
-                return row
-    return None
-
-def _create_auth_session(account, digest, employee_key, now, stamp):
-    from app.database.sqlserver import UniqueConstraintError
-    with db() as c:
-        _ensure_auth_sessions(c, prune_expired=True)
-        c.commit()
-        c.execute('BEGIN IMMEDIATE')
-        active = c.execute('SELECT token_hash FROM auth_sessions WHERE employee_key=? AND last_seen_at>=? AND last_activity_at>=? LIMIT 1',
-                           (employee_key, (now-datetime.timedelta(seconds=SESSION_NETWORK_TIMEOUT_SECONDS)).isoformat(),
-                            (now-datetime.timedelta(seconds=SESSION_IDLE_TIMEOUT_SECONDS)).isoformat())).fetchone()
-        if active:
-            c.rollback()
-            raise HTTPException(status_code=409, detail='This account already has an active Control Tower session on another browser or device. Log out there, or wait for the session to expire.')
-        try:
-            c.execute('INSERT INTO auth_sessions(token_hash,user_json,expires_at,created_at,employee_key,last_seen_at,last_activity_at) VALUES(?,?,?,?,?,?,?)',
-                      (digest, json.dumps(account), (now+datetime.timedelta(hours=8)).isoformat(), stamp, employee_key, stamp, stamp))
-        except UniqueConstraintError as exc:
-            c.rollback()
-            raise HTTPException(status_code=409, detail='This account already has an active Control Tower session. Log out there, or wait for the session to expire.') from exc
-        c.commit()
-
-@app.post('/api/auth/login')
-async def auth_login(request: Request):
-    if int(request.headers.get('content-length') or 0) > 16_384:
-        raise HTTPException(status_code=413, detail='Login request is too large.')
-    try:
-        payload = await request.json()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail='Invalid login request.') from exc
-    if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail='Invalid login request.')
-    ad_email = str(payload.get('username','')).strip()
-    password = str(payload.get('password',''))
-    client_ip = request.client.host if request.client else 'unknown'
-    attempt_key = ('account', ad_email.casefold())
-    ip_key = ('ip', client_ip)
-    now_mono = time.monotonic()
-    with _LOGIN_ATTEMPTS_LOCK:
-        for key, attempts in list(_LOGIN_ATTEMPTS.items()):
-            fresh = [stamp for stamp in attempts if now_mono - stamp < LOGIN_WINDOW_SECONDS]
-            if fresh:
-                _LOGIN_ATTEMPTS[key] = fresh
-            else:
-                _LOGIN_ATTEMPTS.pop(key, None)
-        if len(_LOGIN_ATTEMPTS) > 10_000:
-            oldest = sorted(_LOGIN_ATTEMPTS.items(), key=lambda item: item[1][-1] if item[1] else 0)
-            for key, _ in oldest[:len(_LOGIN_ATTEMPTS) - 8_000]:
-                _LOGIN_ATTEMPTS.pop(key, None)
-        if (len(_LOGIN_ATTEMPTS.get(attempt_key, [])) >= LOGIN_MAX_ATTEMPTS or
-                len(_LOGIN_ATTEMPTS.get(ip_key, [])) >= LOGIN_MAX_IP_ATTEMPTS):
-            raise HTTPException(status_code=429, detail='Too many sign-in attempts. Try again in a few minutes.')
-        _LOGIN_ATTEMPTS.setdefault(attempt_key, []).append(now_mono)
-        _LOGIN_ATTEMPTS.setdefault(ip_key, []).append(now_mono)
-    if _AUTH_PROVIDER == 'ldap':
-        # AD verifies the password; the local dashboard user registry grants
-        # the application role and plant/department scope. AD membership alone
-        # never grants Super Admin or data access.
-        try:
-            if _LDAP_IMPORT_ERROR is not None:
-                _auth_logger.exception("LDAP authentication module import failed", exc_info=_LDAP_IMPORT_ERROR)
-            identity = await run_in_threadpool(_ldap_authenticate, ad_email, password)
-        except LDAPAuthenticationError as exc:
-            message = str(exc)
-            status = 503 if any(term in message.lower() for term in ('connect', 'configuration', 'disabled', 'could not be loaded', 'dependency', 'temporarily unavailable')) else 401
-            if status == 401:
-                raise HTTPException(status_code=401, detail='Sign-in failed. Check your credentials or contact the administrator.') from exc
-            raise HTTPException(status_code=status, detail='Directory authentication is temporarily unavailable.') from exc
-        except Exception as exc:
-            # Never expose LDAP library details, server names, or credentials.
-            raise HTTPException(status_code=503, detail='JSW directory authentication is temporarily unavailable.') from exc
-        with _LOGIN_ATTEMPTS_LOCK:
-            _LOGIN_ATTEMPTS.pop(attempt_key, None)
-            _LOGIN_ATTEMPTS.pop(ip_key, None)
-
-        account_row = await run_in_threadpool(_find_dashboard_account, identity, ad_email)
-        if not account_row or not bool(account_row['active']):
-            # Authentication-only pilot: prove that a JSW employee can sign in
-            # to AD without granting any dashboard role or data access.
-            return JSONResponse({
-                'authenticated': True,
-                'accessAssigned': False,
-                'message': 'JSW authentication successful. Control Tower access has not yet been assigned. Please contact the Control Tower administrator.'
-            })
-        try:
-            assigned_plants = json.loads(account_row['plant_codes_json'] or '[]')
-        except Exception:
-            assigned_plants = []
-        role = normalize_role(account_row['role'])
-        if role not in ('SUPER_ADMIN', 'USER_DEPARTMENT', 'ALL_DEPARTMENT'):
-            raise HTTPException(status_code=403, detail='Your Control Tower role is invalid. Contact the administrator.')
-        if role == 'SUPER_ADMIN':
-            assigned_plants = ['1007','1020','1021','9041','9042','1029','1811']
-        account = {
-            'role': role,
-            'employeeId': str(account_row['employee_id']),
-            'plant': 'ALL' if role == 'SUPER_ADMIN' else (assigned_plants[0] if assigned_plants else ''),
-            'plantCode': assigned_plants[0] if assigned_plants else '',
-            'plantCodes': assigned_plants,
-            'department': 'ALL' if role in ('SUPER_ADMIN','ALL_DEPARTMENT') else str(account_row['department'] or ''),
-            'displayName': str(account_row['display_name'] or identity.display_name or identity.username),
-            'email': str(account_row['email'] or identity.email or ''),
-            'authProvider': 'JSW Active Directory'
-        }
-    else:
-        raise HTTPException(status_code=503, detail='JSW LDAP authentication is the only enabled sign-in method. Contact IT to configure the directory connection.')
-    token = secrets.token_urlsafe(32)
-    digest = hashlib.sha256(token.encode('utf-8')).hexdigest()
-    now = _now_dt()
-    stamp = now.isoformat()
-    employee_key = str(account.get('employeeId') or account.get('email') or '').strip().casefold()
-    if not employee_key:
-        raise HTTPException(status_code=403, detail='Your account has no valid employee identity. Contact the administrator.')
-    await run_in_threadpool(_create_auth_session, account, digest, employee_key, now, stamp)
-    response = JSONResponse({'authenticated':True,'user':account})
-    with _LOGIN_ATTEMPTS_LOCK:
-        _LOGIN_ATTEMPTS.pop(attempt_key, None)
-        _LOGIN_ATTEMPTS.pop(ip_key, None)
-    cookie_secure = os.getenv('JSW_COOKIE_SECURE', '1').strip().lower() in {'1','true','yes','on'}
-    response.set_cookie('jsw_prpo_session', token, httponly=True, samesite='lax', secure=cookie_secure, max_age=8*60*60, path='/')
-    return response
-
-@app.get('/api/auth/me')
-def auth_me(request: Request):
-    user = _read_auth_user(request.cookies.get('jsw_prpo_session',''), touch_activity=True)
-    if not user:
-        raise HTTPException(status_code=401, detail='Session expired. Please sign in again.')
-    return {'authenticated':True,'user':user}
-
-@app.post('/api/auth/activity')
-def auth_activity(request: Request):
-    user = _read_auth_user(request.cookies.get('jsw_prpo_session',''), touch_activity=True)
-    if not user:
-        raise HTTPException(status_code=401, detail='Session expired. Please sign in again.')
-    return {'active':True}
-
-@app.post('/api/auth/heartbeat')
-def auth_heartbeat(request: Request):
-    user = _read_auth_user(request.cookies.get('jsw_prpo_session',''), touch_heartbeat=True)
-    if not user:
-        raise HTTPException(status_code=401, detail='Session expired. Please sign in again.')
-    return {'active':True, 'heartbeat_interval_seconds':SESSION_HEARTBEAT_INTERVAL_SECONDS,
-            'network_timeout_seconds':SESSION_NETWORK_TIMEOUT_SECONDS,
-            'idle_timeout_seconds':SESSION_IDLE_TIMEOUT_SECONDS}
-
-@app.post('/api/auth/logout')
-def auth_logout(request: Request):
-    token=request.cookies.get('jsw_prpo_session','')
-    digest=hashlib.sha256(token.encode('utf-8')).hexdigest() if token else ''
-    if digest:
-        with db() as c:
-            _ensure_auth_sessions(c)
-            c.execute("DELETE FROM auth_sessions WHERE token_hash=?",(digest,))
-            c.commit()
-    response = JSONResponse({'logged_out':True})
-    response.delete_cookie('jsw_prpo_session', path='/')
-    return response
+from app.api.auth import router as _auth_router
+from app.api.emergency import router as _emergency_router
+app.include_router(_auth_router)
+app.include_router(_emergency_router)
 
 @app.middleware('http')
 async def enforce_demo_rbac(request: Request, call_next):
@@ -533,20 +256,44 @@ _DEFAULT_SCOPE_EXEMPT = (
     '/api/records', '/api/records/search', '/api/export.xlsx', '/api/export.csv',
     '/api/pr/', '/api/dashboard-settings', '/api/meta', '/api/dates',
     '/api/snapshot-status', '/api/config-status', '/api/config-audit',
-    '/api/auth', '/api/build-info', '/api/system'
+    '/api/auth', '/api/build-info', '/api/system', '/api/emergency-cases'
 )
 
-def _dashboard_settings_for_middleware():
-    with db() as c:
-        return ensure_settings(c)
+_SETTINGS_CACHE: dict[str, object] = {"rev": None, "cfg": None}
+_REV_CACHE: dict[str, object] = {"ts": 0.0, "val": None}
+
 
 def _dashboard_cache_revisions():
+    now = time.monotonic()
+    cached_ts = _REV_CACHE["ts"]
+    if _REV_CACHE["val"] is not None and (now - cached_ts) < 2.0:
+        return _REV_CACHE["val"]
     with db() as c:
-        ensure_app_meta(c)
-        cr=c.execute("SELECT meta_value FROM app_meta WHERE meta_key='config_revision'").fetchone()
-        dr=c.execute("SELECT meta_value FROM app_meta WHERE meta_key='data_revision'").fetchone()
-        snaprow=c.execute("SELECT id FROM snapshot_runs ORDER BY report_date DESC,id DESC LIMIT 1").fetchone()
-        return (cr[0] if cr else '1', dr[0] if dr else '0', snaprow[0] if snaprow else 'none')
+        row = c.execute(
+            "SELECT "
+            "(SELECT meta_value FROM app_meta WHERE meta_key='config_revision') AS cr, "
+            "(SELECT meta_value FROM app_meta WHERE meta_key='data_revision') AS dr, "
+            "(SELECT id FROM snapshot_runs ORDER BY report_date DESC,id DESC LIMIT 1) AS sid"
+        ).fetchone()
+        val = (
+            row["cr"] if row and row["cr"] is not None else "1",
+            row["dr"] if row and row["dr"] is not None else "0",
+            row["sid"] if row and row["sid"] is not None else "none",
+        )
+        _REV_CACHE["ts"] = now
+        _REV_CACHE["val"] = val
+        return val
+
+
+def _dashboard_settings_for_middleware():
+    cr, _, _ = _dashboard_cache_revisions()
+    if _SETTINGS_CACHE["rev"] == cr and _SETTINGS_CACHE["cfg"] is not None:
+        return _SETTINGS_CACHE["cfg"]
+    with db() as c:
+        cfg = ensure_settings(c)
+        _SETTINGS_CACHE["rev"] = cr
+        _SETTINGS_CACHE["cfg"] = cfg
+        return cfg
 
 def _scope_values(current, allowed):
     allowed=[str(x).strip() for x in (allowed or []) if str(x).strip()]
@@ -592,7 +339,7 @@ _DASHBOARD_API_CACHE_LOCK=threading.RLock()
 _DASHBOARD_CACHE_TTL_SECONDS=30
 _DASHBOARD_CACHE_PATHS={
     '/api/summary','/api/vertical-owners','/api/filters',
-    '/api/department-options','/api/action-center','/api/data-quality'
+    '/api/department-options','/api/action-center','/api/action-center/movement','/api/records'
 }
 
 @app.middleware("http")
@@ -659,9 +406,9 @@ VERTICAL_MAP = {
 }
 # Department grouping based on the user's supplied Storage Location List.xlsx.
 # Unmapped labels remain visible as individual locations under "Unmapped / Other".
-DEPARTMENT_MAP = {'CSSMS2MECH': 'SMS 2', 'CSBFMECH': 'BF 1', 'CSSMS2EA': 'SMS 2', 'CSPELLET2EA': 'Pellet Plant 2', 'CSGSHRD': 'HR', 'CSHSM2MECH': 'HSM 2', 'CSBF2ELECTRICL': 'BF 2', 'CSOXEA': 'Oxygen', 'CSCOKE2ELECT': 'Coke Oven 2', 'CSBF2MECHANICL': 'BF  2', 'CENTRALIZEDEA': 'CEMD', 'CSHSM2ELEC': 'HSM 2', 'CSMRSS': 'MRSS', 'CSHSMINST': 'CSP Mill', 'PELLETELECTRICL': 'Pellet Plant 1', 'REFSTOREBAY1': 'Store', 'CSCOKE2MECH': 'Coke Oven 2', 'COKEMECHANICAL': 'Coke Oven 1', 'CSRMHSEA': 'RMHS', 'RHMSELECTRICAL': 'RMHS', 'RMHSELECTRICAL': 'RMHS', 'RMHSMECHANICAL': 'RMHS', 'CSMILMECH': 'CSP Mill', 'PELLETMECHNICAL': 'Pellet Plant 1', 'CSMILEA': 'CSP Mill', 'CSSMSMECH': 'SMS 1', 'CSCEMD': 'CEMD', 'CSPELLET2MECH': 'Pellet Plant 2', 'CSLCP567EA': 'LCP 567', 'CSSP2ELECAUTM': 'Sinter Plant 2', 'CSMILLLAB': 'CSP Mill', 'CSBRMMECHMAINT': 'Bar Mill', 'CSSINTEA': 'Sinter Plant 1', 'CSUTILITY': 'Utility', 'CSBRMELECINST': 'Bar Mill', 'CSRMHSMECH': 'RMHS', 'CSBFINST': 'BF 1', 'CSENERGYMGMNT': 'EMD', 'CSCASTMECH': 'CSP Caster', 'CSLCPEA': 'LCP 1-4', 'CSSMS2CASTMSS': 'SMS 2', 'CSPPEA': 'Pellet Plant 1', 'CSBFELT': 'BF 1', 'CSSIPMECH': 'SIP', 'CSCRANEELECP2': 'Crane Maintenance', 'CSPPMECH': 'PP 1', 'CSSIPINST': 'SIP', 'CSCASTEA': 'CSP Caster', 'CSCRS': 'CRS', 'CSSTORESDEPT': 'Store', 'CSHSM2OPER': 'HSM 2', 'CSSIPEA': 'SIP', 'CSARS': 'ARS', 'COKECK1MECHANI': 'Coke Oven 1', 'CSSINTMECH': 'Sinter Plant 1', 'CSBCMECHMAINT': 'Billet Caster', 'CSBFLAB': 'LAB', 'CSCRANMECH': 'Crane Maintenance', 'CSSP2MECHMAINT': 'Sinter Plant 2', 'CSBRMOPERATION': 'Bar Mill', 'CSCOKE2LAB': 'Coke Oven 2', 'CSCRANEMECHP2': 'Crane Maintenance', 'CSTLRS': 'Loco Track', 'CSLCP567MECH': 'LCP 567', 'CSROLLSHOP': 'SMS 1', 'CSBCELECINST': 'Billet Caster', 'CSLCPMECH': 'LCP 1-4', 'CSSMS2OPR': 'SMS 2', 'CSUTILITYPH2': 'Utility Oven 2', 'CSCMEA': 'Utility', 'CSMSEG': 'CSP Mill', 'CSBF2OPERATION': 'BF 2', 'CSCMD': 'CMMD', 'COKEELECTIRCAL': 'Coke Oven 1', 'CSCMMD': 'CMMD', 'CSRAILYARD': 'Loco Track', 'CSSMSOPR': 'SMS 1', 'CSBFOPR': 'BF 1', 'CSBRMROLLSHOP': 'Bar Mill', 'LAB': 'LAB', 'CSFIRESAFETY': 'Safety', 'CSCDQ1ELECT': 'Coke Oven 1', 'CSMILOPR': 'CSP Mill', 'CSCASTOPR': 'CSP Caster', 'ENVRNMENTLAB': 'LAB', 'CSCOKE2OPRN': 'Coke Oven 2', 'CSTUNNELFURN': 'CSM Mill', 'PELLETP1MECHN': 'Pellet Plant 1', 'CSIT': 'IT', 'PELLETOPERATION': 'Pellet Plant 1', 'COKEOPERATION': 'Coke Oven 1', 'CSSIPOPR': 'SIP', 'SUBPELLET2OPRN': 'Pellet Plant 2', 'CSLCP567OPRN': 'LCP 567', 'CSPELLET2OPRN': 'Pellet Plant 2', 'SUBHORTI': 'Horticulture', 'CSUTILTYELEP2': 'Utility', 'CSBCOPERATION': 'Billet Caster', 'CSSP2OPERATION': 'Sinter Plant 2', 'CSSECURITY': 'Security', 'CSLCPOPR': 'LCP 1-4', 'CSSINTOPR': 'Sinter Plant 1', 'CSHORTICULTURE': 'Horticulture', 'CSLFMECH': 'SMS 1', 'CSSMSEA': 'SMS 1', 'CSRMHSOPR': 'RMHS', 'OXYGENLIQGAS': 'Oxygen', 'SUBBFELTINST': 'BF 1', 'SUBBOF3ELEC': 'BOF 3', 'SUBSMSEA': 'SMS 1', 'SUBSTRHSM2ELEC': 'HSM 2'}
-PLANT1007_REGISTER = {'CS-ARS': {'plant': '1007', 'department': 'ARS', 'distinct_prs': 42, 'task_rows': 76}, 'CS-BRM-ELEC&INST': {'plant': '1007', 'department': 'Bar Mill', 'distinct_prs': 82, 'task_rows': 127}, 'CS-BRM-MECHMAINT': {'plant': '1007', 'department': 'Bar Mill', 'distinct_prs': 94, 'task_rows': 152}, 'CS-BRM-OPERATION': {'plant': '1007', 'department': 'Bar Mill', 'distinct_prs': 36, 'task_rows': 58}, 'CS-BRM-ROLL SHOP': {'plant': '1007', 'department': 'Bar Mill', 'distinct_prs': 25, 'task_rows': 44}, 'CS-BF2-MECHANICL': {'plant': '1007', 'department': 'BF  2', 'distinct_prs': 201, 'task_rows': 393}, 'CS-BF ELT': {'plant': '1007', 'department': 'BF 1', 'distinct_prs': 62, 'task_rows': 117}, 'CS-BF INST': {'plant': '1007', 'department': 'BF 1', 'distinct_prs': 77, 'task_rows': 148}, 'CS-BF MECH': {'plant': '1007', 'department': 'BF 1', 'distinct_prs': 259, 'task_rows': 473}, 'CS-BF-OPR': {'plant': '1007', 'department': 'BF 1', 'distinct_prs': 25, 'task_rows': 43}, 'SUB-BF ELT &INST': {'plant': '1007', 'department': 'BF 1', 'distinct_prs': 1, 'task_rows': 1}, 'CS-BF2-ELECTRICL': {'plant': '1007', 'department': 'BF 2', 'distinct_prs': 219, 'task_rows': 376}, 'CS-BF2-OPERATION': {'plant': '1007', 'department': 'BF 2', 'distinct_prs': 31, 'task_rows': 49}, 'CS-BC-ELEC&INST': {'plant': '1007', 'department': 'Billet Caster', 'distinct_prs': 33, 'task_rows': 43}, 'CS-BC-MECHMAINT': {'plant': '1007', 'department': 'Billet Caster', 'distinct_prs': 40, 'task_rows': 56}, 'CS-BC-OPERATION': {'plant': '1007', 'department': 'Billet Caster', 'distinct_prs': 9, 'task_rows': 16}, 'SUB-BOF3-ELEC': {'plant': '1007', 'department': 'BOF 3', 'distinct_prs': 1, 'task_rows': 1}, 'CENTRALIZED E&A': {'plant': '1007', 'department': 'CEMD', 'distinct_prs': 166, 'task_rows': 234}, 'CS-CEMD': {'plant': '1007', 'department': 'CEMD', 'distinct_prs': 109, 'task_rows': 179}, 'CS-CMD': {'plant': '1007', 'department': 'CMMD', 'distinct_prs': 31, 'task_rows': 74}, 'CS-CMMD': {'plant': '1007', 'department': 'CMMD', 'distinct_prs': 29, 'task_rows': 74}, 'COKE ELECTIRCAL-': {'plant': '1007', 'department': 'Coke Oven 1', 'distinct_prs': 29, 'task_rows': 54}, 'COKE OPERATION': {'plant': '1007', 'department': 'Coke Oven 1', 'distinct_prs': 16, 'task_rows': 25}, 'COKE-CK1 MECHANI': {'plant': '1007', 'department': 'Coke Oven 1', 'distinct_prs': 41, 'task_rows': 74}, 'CS-CDQ-1 Elect': {'plant': '1007', 'department': 'Coke Oven 1', 'distinct_prs': 21, 'task_rows': 41}, 'CS-COKE2_ELECT': {'plant': '1007', 'department': 'Coke Oven 2', 'distinct_prs': 206, 'task_rows': 392}, 'CS-COKE2_LAB': {'plant': '1007', 'department': 'Coke Oven 2', 'distinct_prs': 36, 'task_rows': 78}, 'CS-COKE2_MECH': {'plant': '1007', 'department': 'Coke Oven 2', 'distinct_prs': 115, 'task_rows': 245}, 'CS-COKE2_OPRN': {'plant': '1007', 'department': 'Coke Oven 2', 'distinct_prs': 18, 'task_rows': 24}, 'CS-CRAN MECH': {'plant': '1007', 'department': 'Crane Maintenance', 'distinct_prs': 39, 'task_rows': 60}, 'CS-CRANE ELEC-P2': {'plant': '1007', 'department': 'Crane Maintenance', 'distinct_prs': 60, 'task_rows': 136}, 'CS-CRANE MECH-P2': {'plant': '1007', 'department': 'Crane Maintenance', 'distinct_prs': 36, 'task_rows': 76}, 'CS-CRS': {'plant': '1007', 'department': 'CRS', 'distinct_prs': 51, 'task_rows': 106}, 'CS_TUNNEL FURN': {'plant': '1007', 'department': 'CSM Mill', 'distinct_prs': 18, 'task_rows': 32}, 'CS-CAST-E&A': {'plant': '1007', 'department': 'CSP Caster', 'distinct_prs': 52, 'task_rows': 76}, 'CS-CAST-MECH': {'plant': '1007', 'department': 'CSP Caster', 'distinct_prs': 73, 'task_rows': 154}, 'CS-CAST-OPR': {'plant': '1007', 'department': 'CSP Caster', 'distinct_prs': 19, 'task_rows': 24}, 'CS-HSM-INST': {'plant': '1007', 'department': 'CSP Mill', 'distinct_prs': 126, 'task_rows': 237}, 'CS-MILE&A': {'plant': '1007', 'department': 'CSP Mill', 'distinct_prs': 110, 'task_rows': 192}, 'CS-MILL LAB': {'plant': '1007', 'department': 'CSP Mill', 'distinct_prs': 100, 'task_rows': 162}, 'CS-MILMECH': {'plant': '1007', 'department': 'CSP Mill', 'distinct_prs': 113, 'task_rows': 223}, 'CS-MILOPR': {'plant': '1007', 'department': 'CSP Mill', 'distinct_prs': 20, 'task_rows': 26}, 'CS-MSEG': {'plant': '1007', 'department': 'CSP Mill', 'distinct_prs': 32, 'task_rows': 74}, 'CS-Energy Mgmnt': {'plant': '1007', 'department': 'EMD', 'distinct_prs': 76, 'task_rows': 139}, 'CS-HORTICULTURE': {'plant': '1007', 'department': 'Horticulture', 'distinct_prs': 2, 'task_rows': 2}, 'SUB-HORTI': {'plant': '1007', 'department': 'Horticulture', 'distinct_prs': 11, 'task_rows': 28}, 'CS_GS&HRD': {'plant': '1007', 'department': 'HR', 'distinct_prs': 229, 'task_rows': 260}, 'CS-HSM2_ELEC': {'plant': '1007', 'department': 'HSM 2', 'distinct_prs': 132, 'task_rows': 237}, 'CS-HSM2_MECH': {'plant': '1007', 'department': 'HSM 2', 'distinct_prs': 220, 'task_rows': 362}, 'CS-HSM2_OPER': {'plant': '1007', 'department': 'HSM 2', 'distinct_prs': 49, 'task_rows': 99}, 'SUBSTR-HSM2-ELEC': {'plant': '1007', 'department': 'HSM 2', 'distinct_prs': 1, 'task_rows': 1}, 'CS-IT': {'plant': '1007', 'department': 'IT', 'distinct_prs': 17, 'task_rows': 24}, 'CS-BF LAB': {'plant': '1007', 'department': 'LAB', 'distinct_prs': 39, 'task_rows': 85}, 'ENVRNMENT LAB': {'plant': '1007', 'department': 'LAB', 'distinct_prs': 19, 'task_rows': 36}, 'LAB': {'plant': '1007', 'department': 'LAB', 'distinct_prs': 23, 'task_rows': 29}, 'CS-LCP OPR': {'plant': '1007', 'department': 'LCP 1-4', 'distinct_prs': 3, 'task_rows': 7}, 'CS-LCP-E&A': {'plant': '1007', 'department': 'LCP 1-4', 'distinct_prs': 67, 'task_rows': 121}, 'CS-LCP-MECH': {'plant': '1007', 'department': 'LCP 1-4', 'distinct_prs': 33, 'task_rows': 139}, 'CS-LCP567_E&A': {'plant': '1007', 'department': 'LCP 567', 'distinct_prs': 108, 'task_rows': 155}, 'CS-LCP567_MECH': {'plant': '1007', 'department': 'LCP 567', 'distinct_prs': 34, 'task_rows': 92}, 'CS-LCP567_OPRN': {'plant': '1007', 'department': 'LCP 567', 'distinct_prs': 12, 'task_rows': 17}, 'CS-RAILYARD': {'plant': '1007', 'department': 'Loco Track', 'distinct_prs': 29, 'task_rows': 54}, 'CS_TLRS': {'plant': '1007', 'department': 'Loco Track', 'distinct_prs': 35, 'task_rows': 58}, 'CS-MRSS': {'plant': '1007', 'department': 'MRSS', 'distinct_prs': 127, 'task_rows': 206}, 'CS-OXE&A': {'plant': '1007', 'department': 'Oxygen', 'distinct_prs': 216, 'task_rows': 360}, 'Oxygen Liq Gas': {'plant': '1007', 'department': 'Oxygen', 'distinct_prs': 1, 'task_rows': 1}, 'CS-PP E&A': {'plant': '1007', 'department': 'Pellet Plant 1', 'distinct_prs': 63, 'task_rows': 119}, 'PELLET ELECTRICL': {'plant': '1007', 'department': 'Pellet Plant 1', 'distinct_prs': 126, 'task_rows': 195}, 'PELLET MECHNICAL': {'plant': '1007', 'department': 'Pellet Plant 1', 'distinct_prs': 111, 'task_rows': 150}, 'PELLET OPERATION': {'plant': '1007', 'department': 'Pellet Plant 1', 'distinct_prs': 17, 'task_rows': 24}, 'PELLET-P1\xa0 MECHN': {'plant': '1007', 'department': 'Pellet Plant 1', 'distinct_prs': 18, 'task_rows': 25}, 'CS-PELLET2_E&A': {'plant': '1007', 'department': 'Pellet Plant 2', 'distinct_prs': 234, 'task_rows': 366}, 'CS-PELLET2_MECH': {'plant': '1007', 'department': 'Pellet Plant 2', 'distinct_prs': 109, 'task_rows': 214}, 'CS-PELLET2_OPRN': {'plant': '1007', 'department': 'Pellet Plant 2', 'distinct_prs': 11, 'task_rows': 24}, 'SUB_PELLET2_OPRN': {'plant': '1007', 'department': 'Pellet Plant 2', 'distinct_prs': 15, 'task_rows': 38}, 'BF 3 PROJECT': {'plant': '1007', 'department': '', 'distinct_prs': 277, 'task_rows': 308}, 'Conveyor Maint': {'plant': '1007', 'department': '', 'distinct_prs': 5, 'task_rows': 5}, 'CS-CBP_OPRATION': {'plant': '1007', 'department': '', 'distinct_prs': 1, 'task_rows': 4}, 'CS-CTL': {'plant': '1007', 'department': '', 'distinct_prs': 10, 'task_rows': 25}, 'CS-MPPG-CIC-JSW': {'plant': '1007', 'department': '', 'distinct_prs': 15, 'task_rows': 15}, 'CS_DRAWING': {'plant': '1007', 'department': '', 'distinct_prs': 5, 'task_rows': 16}, 'DO NOT USE': {'plant': '1007', 'department': '', 'distinct_prs': 2, 'task_rows': 2}, 'Hose Bank': {'plant': '1007', 'department': '', 'distinct_prs': 2, 'task_rows': 2}, 'JSW PROJECT STR': {'plant': '1007', 'department': '', 'distinct_prs': 9, 'task_rows': 13}, 'NA': {'plant': '1007', 'department': '', 'distinct_prs': 23106, 'task_rows': 27558}, 'SCRAP YARD-GEN': {'plant': '1007', 'department': '', 'distinct_prs': 1, 'task_rows': 2}, 'SITE UNLOAD MATL': {'plant': '1007', 'department': '', 'distinct_prs': 2190, 'task_rows': 2507}, 'SUB-AGGLO-CAPEX': {'plant': '1007', 'department': '', 'distinct_prs': 3, 'task_rows': 3}, 'SUBSTR-ELEC-CPP4': {'plant': '1007', 'department': '', 'distinct_prs': 5, 'task_rows': 10}, 'SUBSTR-MECH-CPP4': {'plant': '1007', 'department': '', 'distinct_prs': 11, 'task_rows': 12}, 'CS-PP MECH': {'plant': '1007', 'department': 'PP 1', 'distinct_prs': 54, 'task_rows': 125}, 'CS-RMHS-E&A': {'plant': '1007', 'department': 'RHMS', 'distinct_prs': 114, 'task_rows': 210}, 'CS-RMHS-MECH': {'plant': '1007', 'department': 'RMHS', 'distinct_prs': 78, 'task_rows': 153}, 'CS-RMHS-OPR': {'plant': '1007', 'department': 'RMHS', 'distinct_prs': 1, 'task_rows': 1}, 'CS-FIRE SAFETY': {'plant': '1007', 'department': 'Safety', 'distinct_prs': 22, 'task_rows': 46}, 'CS-SECURITY': {'plant': '1007', 'department': 'Security', 'distinct_prs': 7, 'task_rows': 9}, 'CS-SINT-E&A': {'plant': '1007', 'department': 'Sinter Plant 1', 'distinct_prs': 86, 'task_rows': 110}, 'CS-SINT-MECH': {'plant': '1007', 'department': 'Sinter Plant 1', 'distinct_prs': 41, 'task_rows': 71}, 'CS-SINT-OPR': {'plant': '1007', 'department': 'Sinter Plant 1', 'distinct_prs': 3, 'task_rows': 3}, 'CS-SP2-ELEC&AUTM': {'plant': '1007', 'department': 'Sinter Plant 2', 'distinct_prs': 108, 'task_rows': 153}, 'CS-SP2-MECHMAINT': {'plant': '1007', 'department': 'Sinter Plant 2', 'distinct_prs': 38, 'task_rows': 61}, 'CS-SP2-OPERATION': {'plant': '1007', 'department': 'Sinter Plant 2', 'distinct_prs': 8, 'task_rows': 16}, 'CS-SIP-E&A': {'plant': '1007', 'department': 'SIP', 'distinct_prs': 49, 'task_rows': 68}, 'CS-SIP-INST': {'plant': '1007', 'department': 'SIP', 'distinct_prs': 54, 'task_rows': 102}, 'CS-SIP-MECH': {'plant': '1007', 'department': 'SIP', 'distinct_prs': 61, 'task_rows': 84}, 'CS-SIP-OPR': {'plant': '1007', 'department': 'SIP', 'distinct_prs': 16, 'task_rows': 28}, 'CS-LF-MECH': {'plant': '1007', 'department': 'SMS 1', 'distinct_prs': 2, 'task_rows': 2}, 'CS-ROLL-SHOP': {'plant': '1007', 'department': 'SMS 1', 'distinct_prs': 34, 'task_rows': 59}, 'CS-SMS-E&A': {'plant': '1007', 'department': 'SMS 1', 'distinct_prs': 2, 'task_rows': 2}, 'CS-SMS-MECH': {'plant': '1007', 'department': 'SMS 1', 'distinct_prs': 110, 'task_rows': 217}, 'CS-SMS-OPR': {'plant': '1007', 'department': 'SMS 1', 'distinct_prs': 27, 'task_rows': 43}, 'SUB-SMS-E&A': {'plant': '1007', 'department': 'SMS 1', 'distinct_prs': 1, 'task_rows': 1}, 'CS-SMS2-CAST-MSS': {'plant': '1007', 'department': 'SMS 2', 'distinct_prs': 66, 'task_rows': 137}, 'CS-SMS2-E&A': {'plant': '1007', 'department': 'SMS 2', 'distinct_prs': 255, 'task_rows': 381}, 'CS-SMS2-MECH': {'plant': '1007', 'department': 'SMS 2', 'distinct_prs': 293, 'task_rows': 450}, 'CS-SMS2-OPR': {'plant': '1007', 'department': 'SMS 2', 'distinct_prs': 33, 'task_rows': 54}, 'CS-STORES DEPT': {'plant': '1007', 'department': 'Store', 'distinct_prs': 51, 'task_rows': 66}, 'REF STORE  BAY-1': {'plant': '1007', 'department': 'Store', 'distinct_prs': 118, 'task_rows': 167}, 'CS-UTILITY': {'plant': '1007', 'department': 'Utility', 'distinct_prs': 86, 'task_rows': 140}, 'CS-UTILTY ELE-P2': {'plant': '1007', 'department': 'Utility', 'distinct_prs': 10, 'task_rows': 18}, 'CS_CMEA': {'plant': '1007', 'department': 'Utility', 'distinct_prs': 33, 'task_rows': 37}, 'CS-UTILITY PH2': {'plant': '1007', 'department': 'Utility Oven 2', 'distinct_prs': 33, 'task_rows': 87}}
-PLANT1007_INITIAL_ASSIGNMENTS = {'CS-ARS': 'ARS', 'CS-BRM-ELEC&INST': 'Bar Mill', 'CS-BRM-MECHMAINT': 'Bar Mill', 'CS-BRM-OPERATION': 'Bar Mill', 'CS-BRM-ROLL SHOP': 'Bar Mill', 'CS-BF2-MECHANICL': 'BF  2', 'CS-BF ELT': 'BF 1', 'CS-BF INST': 'BF 1', 'CS-BF MECH': 'BF 1', 'CS-BF-OPR': 'BF 1', 'SUB-BF ELT &INST': 'BF 1', 'CS-BF2-ELECTRICL': 'BF 2', 'CS-BF2-OPERATION': 'BF 2', 'CS-BC-ELEC&INST': 'Billet Caster', 'CS-BC-MECHMAINT': 'Billet Caster', 'CS-BC-OPERATION': 'Billet Caster', 'SUB-BOF3-ELEC': 'BOF 3', 'CENTRALIZED E&A': 'CEMD', 'CS-CEMD': 'CEMD', 'CS-CMD': 'CMMD', 'CS-CMMD': 'CMMD', 'COKE ELECTIRCAL-': 'Coke Oven 1', 'COKE OPERATION': 'Coke Oven 1', 'COKE-CK1 MECHANI': 'Coke Oven 1', 'CS-CDQ-1 Elect': 'Coke Oven 1', 'CS-COKE2_ELECT': 'Coke Oven 2', 'CS-COKE2_LAB': 'Coke Oven 2', 'CS-COKE2_MECH': 'Coke Oven 2', 'CS-COKE2_OPRN': 'Coke Oven 2', 'CS-CRAN MECH': 'Crane Maintenance', 'CS-CRANE ELEC-P2': 'Crane Maintenance', 'CS-CRANE MECH-P2': 'Crane Maintenance', 'CS-CRS': 'CRS', 'CS_TUNNEL FURN': 'CSM Mill', 'CS-CAST-E&A': 'CSP Caster', 'CS-CAST-MECH': 'CSP Caster', 'CS-CAST-OPR': 'CSP Caster', 'CS-HSM-INST': 'CSP Mill', 'CS-MILE&A': 'CSP Mill', 'CS-MILL LAB': 'CSP Mill', 'CS-MILMECH': 'CSP Mill', 'CS-MILOPR': 'CSP Mill', 'CS-MSEG': 'CSP Mill', 'CS-Energy Mgmnt': 'EMD', 'CS-HORTICULTURE': 'Horticulture', 'SUB-HORTI': 'Horticulture', 'CS_GS&HRD': 'HR', 'CS-HSM2_ELEC': 'HSM 2', 'CS-HSM2_MECH': 'HSM 2', 'CS-HSM2_OPER': 'HSM 2', 'SUBSTR-HSM2-ELEC': 'HSM 2', 'CS-IT': 'IT', 'CS-BF LAB': 'LAB', 'ENVRNMENT LAB': 'LAB', 'LAB': 'LAB', 'CS-LCP OPR': 'LCP 1-4', 'CS-LCP-E&A': 'LCP 1-4', 'CS-LCP-MECH': 'LCP 1-4', 'CS-LCP567_E&A': 'LCP 567', 'CS-LCP567_MECH': 'LCP 567', 'CS-LCP567_OPRN': 'LCP 567', 'CS-RAILYARD': 'Loco Track', 'CS_TLRS': 'Loco Track', 'CS-MRSS': 'MRSS', 'CS-OXE&A': 'Oxygen', 'Oxygen Liq Gas': 'Oxygen', 'CS-PP E&A': 'Pellet Plant 1', 'PELLET ELECTRICL': 'Pellet Plant 1', 'PELLET MECHNICAL': 'Pellet Plant 1', 'PELLET OPERATION': 'Pellet Plant 1', 'PELLET-P1\xa0 MECHN': 'Pellet Plant 1', 'CS-PELLET2_E&A': 'Pellet Plant 2', 'CS-PELLET2_MECH': 'Pellet Plant 2', 'CS-PELLET2_OPRN': 'Pellet Plant 2', 'SUB_PELLET2_OPRN': 'Pellet Plant 2', 'CS-PP MECH': 'PP 1', 'CS-RMHS-E&A': 'RMHS', 'CS-RMHS-MECH': 'RMHS', 'RMHS ELECTRICAL': 'RMHS', 'RMHS MECHANICAL': 'RMHS', 'COKE MECHANICAL': 'Coke Oven 1', 'CS-RMHS-OPR': 'RMHS', 'CS-FIRE SAFETY': 'Safety', 'CS-SECURITY': 'Security', 'CS-SINT-E&A': 'Sinter Plant 1', 'CS-SINT-MECH': 'Sinter Plant 1', 'CS-SINT-OPR': 'Sinter Plant 1', 'CS-SP2-ELEC&AUTM': 'Sinter Plant 2', 'CS-SP2-MECHMAINT': 'Sinter Plant 2', 'CS-SP2-OPERATION': 'Sinter Plant 2', 'CS-SIP-E&A': 'SIP', 'CS-SIP-INST': 'SIP', 'CS-SIP-MECH': 'SIP', 'CS-SIP-OPR': 'SIP', 'CS-LF-MECH': 'SMS 1', 'CS-ROLL-SHOP': 'SMS 1', 'CS-SMS-E&A': 'SMS 1', 'CS-SMS-MECH': 'SMS 1', 'CS-SMS-OPR': 'SMS 1', 'SUB-SMS-E&A': 'SMS 1', 'CS-SMS2-CAST-MSS': 'SMS 2', 'CS-SMS2-E&A': 'SMS 2', 'CS-SMS2-MECH': 'SMS 2', 'CS-SMS2-OPR': 'SMS 2', 'CS-STORES DEPT': 'Store', 'REF STORE  BAY-1': 'Store', 'CS-UTILITY': 'Utility', 'CS-UTILTY ELE-P2': 'Utility', 'CS_CMEA': 'Utility', 'CS-UTILITY PH2': 'Utility Oven 2'}
+DEPARTMENT_MAP = {'CSSMS2MECH': 'SMS 2', 'CSBFMECH': 'BF 1', 'CSSMS2EA': 'SMS 2', 'CSPELLET2EA': 'Pellet Plant 2', 'CSGSHRD': 'HR', 'CSHSM2MECH': 'HSM 2', 'CSBF2ELECTRICL': 'BF 2', 'CSOXEA': 'Oxygen', 'CSCOKE2ELECT': 'Coke Oven 2', 'CSBF2MECHANICL': 'BF  2', 'CENTRALIZEDEA': 'CEMD', 'CSHSM2ELEC': 'HSM 2', 'CSMRSS': 'MRSS', 'CSHSMINST': 'SMS 1', 'PELLETELECTRICL': 'Pellet Plant 1', 'REFSTOREBAY1': 'Store', 'CSCOKE2MECH': 'Coke Oven 2', 'COKEMECHANICAL': 'Coke Oven 1', 'CSRMHSEA': 'RMHS', 'RHMSELECTRICAL': 'RMHS', 'RMHSELECTRICAL': 'RMHS', 'RMHSMECHANICAL': 'RMHS', 'CSMILMECH': 'CSP Mill', 'PELLETMECHNICAL': 'Pellet Plant 1', 'CSMILEA': 'CSP Mill', 'CSSMSMECH': 'SMS 1', 'CSCEMD': 'CEMD', 'CSPELLET2MECH': 'Pellet Plant 2', 'CSLCP567EA': 'LCP 567', 'CSSP2ELECAUTM': 'Sinter Plant 2', 'CSMILLLAB': 'CSP Mill', 'CSBRMMECHMAINT': 'Bar Mill', 'CSSINTEA': 'Sinter Plant 1', 'CSUTILITY': 'Utility', 'CSBRMELECINST': 'Bar Mill', 'CSRMHSMECH': 'RMHS', 'CSBFINST': 'BF 1', 'CSENERGYMGMNT': 'EMD', 'CSCASTMECH': 'CSP Caster', 'CSLCPEA': 'LCP 1-4', 'CSSMS2CASTMSS': 'SMS 2', 'CSPPEA': 'Pellet Plant 1', 'CSBFELT': 'BF 1', 'CSSIPMECH': 'SIP', 'CSCRANEELECP2': 'Crane Maintenance', 'CSPPMECH': 'PP 1', 'CSSIPINST': 'SIP', 'CSCASTEA': 'CSP Caster', 'CSCRS': 'CRS', 'CSSTORESDEPT': 'Store', 'CSHSM2OPER': 'HSM 2', 'CSSIPEA': 'SIP', 'CSARS': 'ARS', 'COKECK1MECHANI': 'Coke Oven 1', 'CSSINTMECH': 'Sinter Plant 1', 'CSBCMECHMAINT': 'Billet Caster', 'CSBFLAB': 'LAB', 'CSCRANMECH': 'Crane Maintenance', 'CSSP2MECHMAINT': 'Sinter Plant 2', 'CSBRMOPERATION': 'Bar Mill', 'CSCOKE2LAB': 'Coke Oven 2', 'CSCRANEMECHP2': 'Crane Maintenance', 'CSTLRS': 'Loco Track', 'CSLCP567MECH': 'LCP 567', 'CSROLLSHOP': 'SMS 1', 'CSBCELECINST': 'Billet Caster', 'CSLCPMECH': 'LCP 1-4', 'CSSMS2OPR': 'SMS 2', 'CSUTILITYPH2': 'Utility Oven 2', 'CSCMEA': 'Utility', 'CSMSEG': 'CSP Mill', 'CSBF2OPERATION': 'BF 2', 'CSCMD': 'CMMD', 'COKEELECTIRCAL': 'Coke Oven 1', 'CSCMMD': 'CMMD', 'CSRAILYARD': 'Loco Track', 'CSSMSOPR': 'SMS 1', 'CSBFOPR': 'BF 1', 'CSBRMROLLSHOP': 'Bar Mill', 'LAB': 'LAB', 'CSFIRESAFETY': 'Safety', 'CSCDQ1ELECT': 'Coke Oven 1', 'CSMILOPR': 'CSP Mill', 'CSCASTOPR': 'CSP Caster', 'ENVRNMENTLAB': 'LAB', 'CSCOKE2OPRN': 'Coke Oven 2', 'CSTUNNELFURN': 'CSM Mill', 'PELLETP1MECHN': 'Pellet Plant 1', 'CSIT': 'IT', 'PELLETOPERATION': 'Pellet Plant 1', 'COKEOPERATION': 'Coke Oven 1', 'CSSIPOPR': 'SIP', 'SUBPELLET2OPRN': 'Pellet Plant 2', 'CSLCP567OPRN': 'LCP 567', 'CSPELLET2OPRN': 'Pellet Plant 2', 'SUBHORTI': 'Horticulture', 'CSUTILTYELEP2': 'Utility', 'CSBCOPERATION': 'Billet Caster', 'CSSP2OPERATION': 'Sinter Plant 2', 'CSSECURITY': 'Security', 'CSLCPOPR': 'LCP 1-4', 'CSSINTOPR': 'Sinter Plant 1', 'CSHORTICULTURE': 'Horticulture', 'CSLFMECH': 'SMS 1', 'CSSMSEA': 'SMS 1', 'CSRMHSOPR': 'RMHS', 'OXYGENLIQGAS': 'Oxygen', 'SUBBFELTINST': 'BF 1', 'SUBBOF3ELEC': 'BOF 3', 'SUBSMSEA': 'SMS 1', 'SUBSTRHSM2ELEC': 'HSM 2'}
+PLANT1007_REGISTER = {'CS-ARS': {'plant': '1007', 'department': 'ARS', 'distinct_prs': 42, 'task_rows': 76}, 'CS-BRM-ELEC&INST': {'plant': '1007', 'department': 'Bar Mill', 'distinct_prs': 82, 'task_rows': 127}, 'CS-BRM-MECHMAINT': {'plant': '1007', 'department': 'Bar Mill', 'distinct_prs': 94, 'task_rows': 152}, 'CS-BRM-OPERATION': {'plant': '1007', 'department': 'Bar Mill', 'distinct_prs': 36, 'task_rows': 58}, 'CS-BRM-ROLL SHOP': {'plant': '1007', 'department': 'Bar Mill', 'distinct_prs': 25, 'task_rows': 44}, 'CS-BF2-MECHANICL': {'plant': '1007', 'department': 'BF  2', 'distinct_prs': 201, 'task_rows': 393}, 'CS-BF ELT': {'plant': '1007', 'department': 'BF 1', 'distinct_prs': 62, 'task_rows': 117}, 'CS-BF INST': {'plant': '1007', 'department': 'BF 1', 'distinct_prs': 77, 'task_rows': 148}, 'CS-BF MECH': {'plant': '1007', 'department': 'BF 1', 'distinct_prs': 259, 'task_rows': 473}, 'CS-BF-OPR': {'plant': '1007', 'department': 'BF 1', 'distinct_prs': 25, 'task_rows': 43}, 'SUB-BF ELT &INST': {'plant': '1007', 'department': 'BF 1', 'distinct_prs': 1, 'task_rows': 1}, 'CS-BF2-ELECTRICL': {'plant': '1007', 'department': 'BF 2', 'distinct_prs': 219, 'task_rows': 376}, 'CS-BF2-OPERATION': {'plant': '1007', 'department': 'BF 2', 'distinct_prs': 31, 'task_rows': 49}, 'CS-BC-ELEC&INST': {'plant': '1007', 'department': 'Billet Caster', 'distinct_prs': 33, 'task_rows': 43}, 'CS-BC-MECHMAINT': {'plant': '1007', 'department': 'Billet Caster', 'distinct_prs': 40, 'task_rows': 56}, 'CS-BC-OPERATION': {'plant': '1007', 'department': 'Billet Caster', 'distinct_prs': 9, 'task_rows': 16}, 'SUB-BOF3-ELEC': {'plant': '1007', 'department': 'BOF 3', 'distinct_prs': 1, 'task_rows': 1}, 'CENTRALIZED E&A': {'plant': '1007', 'department': 'CEMD', 'distinct_prs': 166, 'task_rows': 234}, 'CS-CEMD': {'plant': '1007', 'department': 'CEMD', 'distinct_prs': 109, 'task_rows': 179}, 'CS-CMD': {'plant': '1007', 'department': 'CMMD', 'distinct_prs': 31, 'task_rows': 74}, 'CS-CMMD': {'plant': '1007', 'department': 'CMMD', 'distinct_prs': 29, 'task_rows': 74}, 'COKE ELECTIRCAL-': {'plant': '1007', 'department': 'Coke Oven 1', 'distinct_prs': 29, 'task_rows': 54}, 'COKE OPERATION': {'plant': '1007', 'department': 'Coke Oven 1', 'distinct_prs': 16, 'task_rows': 25}, 'COKE-CK1 MECHANI': {'plant': '1007', 'department': 'Coke Oven 1', 'distinct_prs': 41, 'task_rows': 74}, 'CS-CDQ-1 Elect': {'plant': '1007', 'department': 'Coke Oven 1', 'distinct_prs': 21, 'task_rows': 41}, 'CS-COKE2_ELECT': {'plant': '1007', 'department': 'Coke Oven 2', 'distinct_prs': 206, 'task_rows': 392}, 'CS-COKE2_LAB': {'plant': '1007', 'department': 'Coke Oven 2', 'distinct_prs': 36, 'task_rows': 78}, 'CS-COKE2_MECH': {'plant': '1007', 'department': 'Coke Oven 2', 'distinct_prs': 115, 'task_rows': 245}, 'CS-COKE2_OPRN': {'plant': '1007', 'department': 'Coke Oven 2', 'distinct_prs': 18, 'task_rows': 24}, 'CS-CRAN MECH': {'plant': '1007', 'department': 'Crane Maintenance', 'distinct_prs': 39, 'task_rows': 60}, 'CS-CRANE ELEC-P2': {'plant': '1007', 'department': 'Crane Maintenance', 'distinct_prs': 60, 'task_rows': 136}, 'CS-CRANE MECH-P2': {'plant': '1007', 'department': 'Crane Maintenance', 'distinct_prs': 36, 'task_rows': 76}, 'CS-CRS': {'plant': '1007', 'department': 'CRS', 'distinct_prs': 51, 'task_rows': 106}, 'CS_TUNNEL FURN': {'plant': '1007', 'department': 'CSM Mill', 'distinct_prs': 18, 'task_rows': 32}, 'CS-CAST-E&A': {'plant': '1007', 'department': 'CSP Caster', 'distinct_prs': 52, 'task_rows': 76}, 'CS-CAST-MECH': {'plant': '1007', 'department': 'CSP Caster', 'distinct_prs': 73, 'task_rows': 154}, 'CS-CAST-OPR': {'plant': '1007', 'department': 'CSP Caster', 'distinct_prs': 19, 'task_rows': 24}, 'CS-HSM-INST': {'plant': '1007', 'department': 'SMS 1', 'distinct_prs': 126, 'task_rows': 237}, 'CS-MILE&A': {'plant': '1007', 'department': 'CSP Mill', 'distinct_prs': 110, 'task_rows': 192}, 'CS-MILL LAB': {'plant': '1007', 'department': 'CSP Mill', 'distinct_prs': 100, 'task_rows': 162}, 'CS-MILMECH': {'plant': '1007', 'department': 'CSP Mill', 'distinct_prs': 113, 'task_rows': 223}, 'CS-MILOPR': {'plant': '1007', 'department': 'CSP Mill', 'distinct_prs': 20, 'task_rows': 26}, 'CS-MSEG': {'plant': '1007', 'department': 'CSP Mill', 'distinct_prs': 32, 'task_rows': 74}, 'CS-Energy Mgmnt': {'plant': '1007', 'department': 'EMD', 'distinct_prs': 76, 'task_rows': 139}, 'CS-HORTICULTURE': {'plant': '1007', 'department': 'Horticulture', 'distinct_prs': 2, 'task_rows': 2}, 'SUB-HORTI': {'plant': '1007', 'department': 'Horticulture', 'distinct_prs': 11, 'task_rows': 28}, 'CS_GS&HRD': {'plant': '1007', 'department': 'HR', 'distinct_prs': 229, 'task_rows': 260}, 'CS-HSM2_ELEC': {'plant': '1007', 'department': 'HSM 2', 'distinct_prs': 132, 'task_rows': 237}, 'CS-HSM2_MECH': {'plant': '1007', 'department': 'HSM 2', 'distinct_prs': 220, 'task_rows': 362}, 'CS-HSM2_OPER': {'plant': '1007', 'department': 'HSM 2', 'distinct_prs': 49, 'task_rows': 99}, 'SUBSTR-HSM2-ELEC': {'plant': '1007', 'department': 'HSM 2', 'distinct_prs': 1, 'task_rows': 1}, 'CS-IT': {'plant': '1007', 'department': 'IT', 'distinct_prs': 17, 'task_rows': 24}, 'CS-BF LAB': {'plant': '1007', 'department': 'LAB', 'distinct_prs': 39, 'task_rows': 85}, 'ENVRNMENT LAB': {'plant': '1007', 'department': 'LAB', 'distinct_prs': 19, 'task_rows': 36}, 'LAB': {'plant': '1007', 'department': 'LAB', 'distinct_prs': 23, 'task_rows': 29}, 'CS-LCP OPR': {'plant': '1007', 'department': 'LCP 1-4', 'distinct_prs': 3, 'task_rows': 7}, 'CS-LCP-E&A': {'plant': '1007', 'department': 'LCP 1-4', 'distinct_prs': 67, 'task_rows': 121}, 'CS-LCP-MECH': {'plant': '1007', 'department': 'LCP 1-4', 'distinct_prs': 33, 'task_rows': 139}, 'CS-LCP567_E&A': {'plant': '1007', 'department': 'LCP 567', 'distinct_prs': 108, 'task_rows': 155}, 'CS-LCP567_MECH': {'plant': '1007', 'department': 'LCP 567', 'distinct_prs': 34, 'task_rows': 92}, 'CS-LCP567_OPRN': {'plant': '1007', 'department': 'LCP 567', 'distinct_prs': 12, 'task_rows': 17}, 'CS-RAILYARD': {'plant': '1007', 'department': 'Loco Track', 'distinct_prs': 29, 'task_rows': 54}, 'CS_TLRS': {'plant': '1007', 'department': 'Loco Track', 'distinct_prs': 35, 'task_rows': 58}, 'CS-MRSS': {'plant': '1007', 'department': 'MRSS', 'distinct_prs': 127, 'task_rows': 206}, 'CS-OXE&A': {'plant': '1007', 'department': 'Oxygen', 'distinct_prs': 216, 'task_rows': 360}, 'Oxygen Liq Gas': {'plant': '1007', 'department': 'Oxygen', 'distinct_prs': 1, 'task_rows': 1}, 'CS-PP E&A': {'plant': '1007', 'department': 'Pellet Plant 1', 'distinct_prs': 63, 'task_rows': 119}, 'PELLET ELECTRICL': {'plant': '1007', 'department': 'Pellet Plant 1', 'distinct_prs': 126, 'task_rows': 195}, 'PELLET MECHNICAL': {'plant': '1007', 'department': 'Pellet Plant 1', 'distinct_prs': 111, 'task_rows': 150}, 'PELLET OPERATION': {'plant': '1007', 'department': 'Pellet Plant 1', 'distinct_prs': 17, 'task_rows': 24}, 'PELLET-P1\xa0 MECHN': {'plant': '1007', 'department': 'Pellet Plant 1', 'distinct_prs': 18, 'task_rows': 25}, 'CS-PELLET2_E&A': {'plant': '1007', 'department': 'Pellet Plant 2', 'distinct_prs': 234, 'task_rows': 366}, 'CS-PELLET2_MECH': {'plant': '1007', 'department': 'Pellet Plant 2', 'distinct_prs': 109, 'task_rows': 214}, 'CS-PELLET2_OPRN': {'plant': '1007', 'department': 'Pellet Plant 2', 'distinct_prs': 11, 'task_rows': 24}, 'SUB_PELLET2_OPRN': {'plant': '1007', 'department': 'Pellet Plant 2', 'distinct_prs': 15, 'task_rows': 38}, 'BF 3 PROJECT': {'plant': '1007', 'department': '', 'distinct_prs': 277, 'task_rows': 308}, 'Conveyor Maint': {'plant': '1007', 'department': '', 'distinct_prs': 5, 'task_rows': 5}, 'CS-CBP_OPRATION': {'plant': '1007', 'department': '', 'distinct_prs': 1, 'task_rows': 4}, 'CS-CTL': {'plant': '1007', 'department': '', 'distinct_prs': 10, 'task_rows': 25}, 'CS-MPPG-CIC-JSW': {'plant': '1007', 'department': '', 'distinct_prs': 15, 'task_rows': 15}, 'CS_DRAWING': {'plant': '1007', 'department': '', 'distinct_prs': 5, 'task_rows': 16}, 'DO NOT USE': {'plant': '1007', 'department': '', 'distinct_prs': 2, 'task_rows': 2}, 'Hose Bank': {'plant': '1007', 'department': '', 'distinct_prs': 2, 'task_rows': 2}, 'JSW PROJECT STR': {'plant': '1007', 'department': '', 'distinct_prs': 9, 'task_rows': 13}, 'NA': {'plant': '1007', 'department': '', 'distinct_prs': 23106, 'task_rows': 27558}, 'SCRAP YARD-GEN': {'plant': '1007', 'department': '', 'distinct_prs': 1, 'task_rows': 2}, 'SITE UNLOAD MATL': {'plant': '1007', 'department': '', 'distinct_prs': 2190, 'task_rows': 2507}, 'SUB-AGGLO-CAPEX': {'plant': '1007', 'department': '', 'distinct_prs': 3, 'task_rows': 3}, 'SUBSTR-ELEC-CPP4': {'plant': '1007', 'department': '', 'distinct_prs': 5, 'task_rows': 10}, 'SUBSTR-MECH-CPP4': {'plant': '1007', 'department': '', 'distinct_prs': 11, 'task_rows': 12}, 'CS-PP MECH': {'plant': '1007', 'department': 'PP 1', 'distinct_prs': 54, 'task_rows': 125}, 'CS-RMHS-E&A': {'plant': '1007', 'department': 'RHMS', 'distinct_prs': 114, 'task_rows': 210}, 'CS-RMHS-MECH': {'plant': '1007', 'department': 'RMHS', 'distinct_prs': 78, 'task_rows': 153}, 'CS-RMHS-OPR': {'plant': '1007', 'department': 'RMHS', 'distinct_prs': 1, 'task_rows': 1}, 'CS-FIRE SAFETY': {'plant': '1007', 'department': 'Safety', 'distinct_prs': 22, 'task_rows': 46}, 'CS-SECURITY': {'plant': '1007', 'department': 'Security', 'distinct_prs': 7, 'task_rows': 9}, 'CS-SINT-E&A': {'plant': '1007', 'department': 'Sinter Plant 1', 'distinct_prs': 86, 'task_rows': 110}, 'CS-SINT-MECH': {'plant': '1007', 'department': 'Sinter Plant 1', 'distinct_prs': 41, 'task_rows': 71}, 'CS-SINT-OPR': {'plant': '1007', 'department': 'Sinter Plant 1', 'distinct_prs': 3, 'task_rows': 3}, 'CS-SP2-ELEC&AUTM': {'plant': '1007', 'department': 'Sinter Plant 2', 'distinct_prs': 108, 'task_rows': 153}, 'CS-SP2-MECHMAINT': {'plant': '1007', 'department': 'Sinter Plant 2', 'distinct_prs': 38, 'task_rows': 61}, 'CS-SP2-OPERATION': {'plant': '1007', 'department': 'Sinter Plant 2', 'distinct_prs': 8, 'task_rows': 16}, 'CS-SIP-E&A': {'plant': '1007', 'department': 'SIP', 'distinct_prs': 49, 'task_rows': 68}, 'CS-SIP-INST': {'plant': '1007', 'department': 'SIP', 'distinct_prs': 54, 'task_rows': 102}, 'CS-SIP-MECH': {'plant': '1007', 'department': 'SIP', 'distinct_prs': 61, 'task_rows': 84}, 'CS-SIP-OPR': {'plant': '1007', 'department': 'SIP', 'distinct_prs': 16, 'task_rows': 28}, 'CS-LF-MECH': {'plant': '1007', 'department': 'SMS 1', 'distinct_prs': 2, 'task_rows': 2}, 'CS-ROLL-SHOP': {'plant': '1007', 'department': 'SMS 1', 'distinct_prs': 34, 'task_rows': 59}, 'CS-SMS-E&A': {'plant': '1007', 'department': 'SMS 1', 'distinct_prs': 2, 'task_rows': 2}, 'CS-SMS-MECH': {'plant': '1007', 'department': 'SMS 1', 'distinct_prs': 110, 'task_rows': 217}, 'CS-SMS-OPR': {'plant': '1007', 'department': 'SMS 1', 'distinct_prs': 27, 'task_rows': 43}, 'SUB-SMS-E&A': {'plant': '1007', 'department': 'SMS 1', 'distinct_prs': 1, 'task_rows': 1}, 'CS-SMS2-CAST-MSS': {'plant': '1007', 'department': 'SMS 2', 'distinct_prs': 66, 'task_rows': 137}, 'CS-SMS2-E&A': {'plant': '1007', 'department': 'SMS 2', 'distinct_prs': 255, 'task_rows': 381}, 'CS-SMS2-MECH': {'plant': '1007', 'department': 'SMS 2', 'distinct_prs': 293, 'task_rows': 450}, 'CS-SMS2-OPR': {'plant': '1007', 'department': 'SMS 2', 'distinct_prs': 33, 'task_rows': 54}, 'CS-STORES DEPT': {'plant': '1007', 'department': 'Store', 'distinct_prs': 51, 'task_rows': 66}, 'REF STORE  BAY-1': {'plant': '1007', 'department': 'Store', 'distinct_prs': 118, 'task_rows': 167}, 'CS-UTILITY': {'plant': '1007', 'department': 'Utility', 'distinct_prs': 86, 'task_rows': 140}, 'CS-UTILTY ELE-P2': {'plant': '1007', 'department': 'Utility', 'distinct_prs': 10, 'task_rows': 18}, 'CS_CMEA': {'plant': '1007', 'department': 'Utility', 'distinct_prs': 33, 'task_rows': 37}, 'CS-UTILITY PH2': {'plant': '1007', 'department': 'Utility Oven 2', 'distinct_prs': 33, 'task_rows': 87}}
+PLANT1007_INITIAL_ASSIGNMENTS = {'CS-ARS': 'ARS', 'CS-BRM-ELEC&INST': 'Bar Mill', 'CS-BRM-MECHMAINT': 'Bar Mill', 'CS-BRM-OPERATION': 'Bar Mill', 'CS-BRM-ROLL SHOP': 'Bar Mill', 'CS-BF2-MECHANICL': 'BF  2', 'CS-BF ELT': 'BF 1', 'CS-BF INST': 'BF 1', 'CS-BF MECH': 'BF 1', 'CS-BF-OPR': 'BF 1', 'SUB-BF ELT &INST': 'BF 1', 'CS-BF2-ELECTRICL': 'BF 2', 'CS-BF2-OPERATION': 'BF 2', 'CS-BC-ELEC&INST': 'Billet Caster', 'CS-BC-MECHMAINT': 'Billet Caster', 'CS-BC-OPERATION': 'Billet Caster', 'SUB-BOF3-ELEC': 'BOF 3', 'CENTRALIZED E&A': 'CEMD', 'CS-CEMD': 'CEMD', 'CS-CMD': 'CMMD', 'CS-CMMD': 'CMMD', 'COKE ELECTIRCAL-': 'Coke Oven 1', 'COKE OPERATION': 'Coke Oven 1', 'COKE-CK1 MECHANI': 'Coke Oven 1', 'CS-CDQ-1 Elect': 'Coke Oven 1', 'CS-COKE2_ELECT': 'Coke Oven 2', 'CS-COKE2_LAB': 'Coke Oven 2', 'CS-COKE2_MECH': 'Coke Oven 2', 'CS-COKE2_OPRN': 'Coke Oven 2', 'CS-CRAN MECH': 'Crane Maintenance', 'CS-CRANE ELEC-P2': 'Crane Maintenance', 'CS-CRANE MECH-P2': 'Crane Maintenance', 'CS-CRS': 'CRS', 'CS_TUNNEL FURN': 'CSM Mill', 'CS-CAST-E&A': 'CSP Caster', 'CS-CAST-MECH': 'CSP Caster', 'CS-CAST-OPR': 'CSP Caster', 'CS-HSM-INST': 'SMS 1', 'CS-MILE&A': 'CSP Mill', 'CS-MILL LAB': 'CSP Mill', 'CS-MILMECH': 'CSP Mill', 'CS-MILOPR': 'CSP Mill', 'CS-MSEG': 'CSP Mill', 'CS-Energy Mgmnt': 'EMD', 'CS-HORTICULTURE': 'Horticulture', 'SUB-HORTI': 'Horticulture', 'CS_GS&HRD': 'HR', 'CS-HSM2_ELEC': 'HSM 2', 'CS-HSM2_MECH': 'HSM 2', 'CS-HSM2_OPER': 'HSM 2', 'SUBSTR-HSM2-ELEC': 'HSM 2', 'CS-IT': 'IT', 'CS-BF LAB': 'LAB', 'ENVRNMENT LAB': 'LAB', 'LAB': 'LAB', 'CS-LCP OPR': 'LCP 1-4', 'CS-LCP-E&A': 'LCP 1-4', 'CS-LCP-MECH': 'LCP 1-4', 'CS-LCP567_E&A': 'LCP 567', 'CS-LCP567_MECH': 'LCP 567', 'CS-LCP567_OPRN': 'LCP 567', 'CS-RAILYARD': 'Loco Track', 'CS_TLRS': 'Loco Track', 'CS-MRSS': 'MRSS', 'CS-OXE&A': 'Oxygen', 'Oxygen Liq Gas': 'Oxygen', 'CS-PP E&A': 'Pellet Plant 1', 'PELLET ELECTRICL': 'Pellet Plant 1', 'PELLET MECHNICAL': 'Pellet Plant 1', 'PELLET OPERATION': 'Pellet Plant 1', 'PELLET-P1\xa0 MECHN': 'Pellet Plant 1', 'CS-PELLET2_E&A': 'Pellet Plant 2', 'CS-PELLET2_MECH': 'Pellet Plant 2', 'CS-PELLET2_OPRN': 'Pellet Plant 2', 'SUB_PELLET2_OPRN': 'Pellet Plant 2', 'CS-PP MECH': 'PP 1', 'CS-RMHS-E&A': 'RMHS', 'CS-RMHS-MECH': 'RMHS', 'RMHS ELECTRICAL': 'RMHS', 'RMHS MECHANICAL': 'RMHS', 'COKE MECHANICAL': 'Coke Oven 1', 'CS-RMHS-OPR': 'RMHS', 'CS-FIRE SAFETY': 'Safety', 'CS-SECURITY': 'Security', 'CS-SINT-E&A': 'Sinter Plant 1', 'CS-SINT-MECH': 'Sinter Plant 1', 'CS-SINT-OPR': 'Sinter Plant 1', 'CS-SP2-ELEC&AUTM': 'Sinter Plant 2', 'CS-SP2-MECHMAINT': 'Sinter Plant 2', 'CS-SP2-OPERATION': 'Sinter Plant 2', 'CS-SIP-E&A': 'SIP', 'CS-SIP-INST': 'SIP', 'CS-SIP-MECH': 'SIP', 'CS-SIP-OPR': 'SIP', 'CS-LF-MECH': 'SMS 1', 'CS-ROLL-SHOP': 'SMS 1', 'CS-SMS-E&A': 'SMS 1', 'CS-SMS-MECH': 'SMS 1', 'CS-SMS-OPR': 'SMS 1', 'SUB-SMS-E&A': 'SMS 1', 'CS-SMS2-CAST-MSS': 'SMS 2', 'CS-SMS2-E&A': 'SMS 2', 'CS-SMS2-MECH': 'SMS 2', 'CS-SMS2-OPR': 'SMS 2', 'CS-STORES DEPT': 'Store', 'REF STORE  BAY-1': 'Store', 'CS-UTILITY': 'Utility', 'CS-UTILTY ELE-P2': 'Utility', 'CS_CMEA': 'Utility', 'CS-UTILITY PH2': 'Utility Oven 2'}
 
 def normalize_storage_location(value):
     """Normalize Ariba storage-location labels for stable mapping lookups."""
@@ -746,25 +493,8 @@ def step_vertical(step):
     if key in ('#n/a','arcl','', 'none'): return 'Exception / Untracked'
     return VERTICAL_MAP.get(key,'Unmapped / Review')
 
-@contextmanager
-def db():
-    """Yield a request-scoped SQL Server connection with commit/rollback safety.
-
-    Production defaults to SQL Server and fails closed when IT has not supplied
-    its private .env settings. A separate SQLite adapter is used only by the unit-test suite.
-    """
-    from app.database.sqlserver import connect
-    c=connect()
-    try:
-        yield c
-        if getattr(c, 'in_transaction', False):
-            c.commit()
-    except Exception:
-        if getattr(c, 'in_transaction', False):
-            c.rollback()
-        raise
-    finally:
-        c.close()
+from app.database.sqlserver import db
+from app.core.config import validate_production_settings
 
 def ensure_app_meta(c):
     if not _SCHEMA_READY:
@@ -798,6 +528,9 @@ def bump_config_revision(c, action, old_value=None, new_value=None):
         json.dumps(old_value,ensure_ascii=False,default=str) if old_value is not None else None,
         json.dumps(new_value,ensure_ascii=False,default=str) if new_value is not None else None
     ))
+    _REV_CACHE["val"] = None
+    _SETTINGS_CACHE["cfg"] = None
+    _INACTIVE_CREATOR_CACHE["rev"] = None
     return revision
 
 def require_super_admin():
@@ -1026,7 +759,7 @@ def task_map(c,sid,scope='focus',pr_creator='',vertical='',filters=None,pr_numbe
     filters=dict(filters)
     _ensure_supply_admin_tables(c)
     extra=scope_sql(scope)
-    where=["snapshot_id=?", _supply_creator_exclusion_sql(), "COALESCE(pr_number,'')<>''", "(LOWER(TRIM(COALESCE(step_name,''))) NOT LIKE '1.a verify pr details%' AND LOWER(TRIM(COALESCE(step_name,'')))<>'1a. verify pr details')", "1=1"+extra]; args=[sid]
+    where=["snapshot_id=?", _fast_creator_exclusion_sql(c), "COALESCE(pr_number,'')<>''", "(LOWER(TRIM(COALESCE(step_name,''))) NOT LIKE '1.a verify pr details%' AND LOWER(TRIM(COALESCE(step_name,'')))<>'1a. verify pr details')", "1=1"+extra]; args=[sid]
     _append_department_pair_scope(where,args,'')
     for value,col in [(pr_creator,'pr_creator_name'),(filters.get('business',''),'business'),(filters.get('plant',''),'plant'),(filters.get('location',''),'location'),(filters.get('sourcing',''),'sourcing'),(filters.get('step',''),'step_name'),(filters.get('tat',''),'tat_status'),(filters.get('task_owner',''),'task_owner'),(filters.get('storage_location',''),'storage_location')]:
         add_filter(where,args,value,col)
@@ -1034,7 +767,8 @@ def task_map(c,sid,scope='focus',pr_creator='',vertical='',filters=None,pr_numbe
     if pr_numbers:
         c.execute('CREATE TEMP TABLE IF NOT EXISTS requested_pr_numbers (pr_number TEXT PRIMARY KEY)')
         c.execute('DELETE FROM requested_pr_numbers')
-        c.executemany('INSERT OR IGNORE INTO requested_pr_numbers(pr_number) VALUES(?)', [(str(x),) for x in pr_numbers])
+        uniq_prs = list(dict.fromkeys(str(x) for x in pr_numbers if x))
+        c.executemany('INSERT INTO requested_pr_numbers(pr_number) VALUES(?)', [(x,) for x in uniq_prs])
         where.append('EXISTS (SELECT 1 FROM requested_pr_numbers q WHERE q.pr_number=pending_tasks.pr_number)')
     rows=c.execute('''SELECT pr_number,step_name,sourcing,task_owner,task_start_date,tat_status,tat_days,total_days,project_owner,pr_creator_name,pr_value,plant,business,location,project_id,rfq,state,storage_location_code,storage_location
                       FROM pending_tasks WHERE '''+' AND '.join(where)+''' ORDER BY pr_number,task_start_date''',args).fetchall()
@@ -1047,8 +781,23 @@ def task_map(c,sid,scope='focus',pr_creator='',vertical='',filters=None,pr_numbe
 def normset(vals):
     return sorted({str(v).strip() for v in vals if v and str(v).strip()})
 
+_MOVEMENT_CACHE: dict[tuple, dict] = {}
+
+
 def movement_calc(c,old_s,new_s,scope='focus',pr_creator='',vertical='',filters=None,pr_numbers=None):
     filters=filters or {}; pr_numbers=list(dict.fromkeys(str(x).strip() for x in (pr_numbers or []) if str(x).strip()))
+    cr, _, dr = _dashboard_cache_revisions()
+    auth_user = _AUTH_USER.get() or {}
+    cache_key = (
+        old_s['id'], new_s['id'], scope, pr_creator, vertical,
+        tuple(sorted((str(k), str(v or '')) for k, v in filters.items())),
+        tuple(pr_numbers), cr, dr,
+        str(auth_user.get('role') or ''), str(auth_user.get('department') or ''),
+        tuple(sorted(str(x) for x in (auth_user.get('storage_locations') or []))),
+    )
+    cached = _MOVEMENT_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     # An explicit PR list is an audit-style lookup against the complete two snapshots.
     # Do not silently drop pasted numbers because of dashboard default filters.
     explicit_list=bool(pr_numbers)
@@ -1074,7 +823,7 @@ def movement_calc(c,old_s,new_s,scope='focus',pr_creator='',vertical='',filters=
         old,new=old_full,new_full
     extra='' if explicit_list else scope_sql(scope,'o')
     _ensure_supply_admin_tables(c)
-    exclusion=_supply_creator_exclusion_sql('o.')
+    exclusion=_fast_creator_exclusion_sql(c, 'o.')
     old_po_where=['o.snapshot_id=?','o.pr_number IS NOT NULL',exclusion+extra]; old_po_args=[old_s['id']]
     new_po_where=['o.snapshot_id=?','o.pr_number IS NOT NULL',exclusion+extra]; new_po_args=[new_s['id']]
     if not explicit_list:
@@ -1088,6 +837,19 @@ def movement_calc(c,old_s,new_s,scope='focus',pr_creator='',vertical='',filters=
         eligible=set(old)|set(new); oldpo &= eligible; newpo &= eligible
     if explicit_list:
         oldpo &= set(pr_numbers); newpo &= set(pr_numbers)
+    po_creators_by_snap:dict[int,dict[str,set[str]]]={old_s['id']:{},new_s['id']:{}}
+    po_numbers_by_snap:dict[int,dict[str,set[str]]]={old_s['id']:{},new_s['id']:{}}
+    for r in c.execute(
+        'SELECT snapshot_id, pr_number, po_number, pr_creator_name FROM po_records WHERE snapshot_id IN (?,?) AND pr_number IS NOT NULL',
+        (old_s['id'],new_s['id']),
+    ).fetchall():
+        sid=r['snapshot_id']; pr_no=r['pr_number']
+        po_no=str(r['po_number'] or '').strip()
+        if po_no:
+            po_numbers_by_snap[sid].setdefault(pr_no,set()).add(po_no)
+        cr_name=str(r['pr_creator_name'] or '').strip()
+        if cr_name:
+            po_creators_by_snap[sid].setdefault(pr_no,set()).add(cr_name)
     result=[]
     pr_population=pr_numbers if explicit_list else sorted(set(old)|set(new)|oldpo|newpo)
     for pr in pr_population:
@@ -1115,13 +877,12 @@ def movement_calc(c,old_s,new_s,scope='focus',pr_creator='',vertical='',filters=
         creator_names=normset([x.get('pr_creator_name') for x in (b or a) if x.get('pr_creator_name')])
         if not creator_names:
             for snap_id in (new_s['id'],old_s['id']):
-                cr=c.execute('SELECT GROUP_CONCAT(DISTINCT pr_creator_name) FROM po_records WHERE snapshot_id=? AND pr_number=?',(snap_id,pr)).fetchone()[0]
-                if cr:
-                    creator_names=normset(cr.split(','))
+                cr_set=po_creators_by_snap[snap_id].get(pr)
+                if cr_set:
+                    creator_names=normset(cr_set)
                     break
         po_snap_id = new_s['id'] if pr in newpo else old_s['id']
-        po_rows = c.execute('SELECT DISTINCT po_number FROM po_records WHERE snapshot_id=? AND pr_number=? AND COALESCE(TRIM(po_number),\'\')<>\'\' ORDER BY po_number',(po_snap_id,pr)).fetchall()
-        po_numbers = ', '.join(normset(r['po_number'] for r in po_rows))
+        po_numbers = ', '.join(normset(po_numbers_by_snap[po_snap_id].get(pr) or ()))
         previous_departments=normset(department_for_storage(x.get('storage_location_code'), x.get('plant'), c) for x in a)
         current_departments=normset(department_for_storage(x.get('storage_location_code'), x.get('plant'), c) for x in b)
         result.append({'pr_number':pr,'po_numbers':po_numbers,'found_in_reports':bool(a or b or pr in oldpo or pr in newpo),'pr_creator_name':', '.join(creator_names) or 'Not available','movement':status,'last_sourcing':', '.join(osrc) or None,'current_sourcing':', '.join(nsrc) or None,
@@ -1144,7 +905,7 @@ def movement_calc(c,old_s,new_s,scope='focus',pr_creator='',vertical='',filters=
     new_task_rows=sum(len(v) for v in new_full.values())
     old_cohort_rows=sum(len(v) for v in old.values())
     new_cohort_rows=sum(len(v) for v in new.values())
-    return {'available':True,'from_date':old_s['report_date'],'to_date':new_s['report_date'],'counts':counts,'transfer_matrix':dict(transfers),'items':result,
+    payload={'available':True,'from_date':old_s['report_date'],'to_date':new_s['report_date'],'counts':counts,'transfer_matrix':dict(transfers),'items':result,
             'input_count':len(pr_numbers) if explicit_list else len(result),
             'matched_count':sum(1 for x in result if x.get('found_in_reports')),
             'not_found_count':sum(1 for x in result if not x.get('found_in_reports')),
@@ -1156,6 +917,10 @@ def movement_calc(c,old_s,new_s,scope='focus',pr_creator='',vertical='',filters=
                            'to_pending_task_rows_in_selected_cohort':new_cohort_rows,
                            'from_po_pr_count':len(oldpo),'to_po_pr_count':len(newpo),
                            'selected_storage_locations':storage_values}}
+    if len(_MOVEMENT_CACHE) >= 32:
+        _MOVEMENT_CACHE.clear()
+    _MOVEMENT_CACHE[cache_key] = payload
+    return payload
 
 @app.get('/api/build-info')
 def build_info():
@@ -1233,47 +998,66 @@ def filters(scope:str='focus',pr_prefix:str='supply',business:str='',location:st
         supply_default_business=set(cfg.get('business',[])) if pr_prefix=='supply' else set()
         supply_default_locations=set(cfg.get('locations',[])) if pr_prefix=='supply' else set()
         supply_default_plants=set(cfg.get('plants',[])) if pr_prefix=='supply' else set()
-        for key,col in [('business','business'),('plant','plant'),('location','location'),('sourcing','sourcing'),('step','step_name'),('tat','tat_status'),('task_owner','task_owner'),('storage_location','storage_location')]:
-            prefix_where=[]; prefix_args=[]
-            _append_department_pair_scope(prefix_where,prefix_args,'')
-            if key=='storage_location':
-                add_pr_prefix(prefix_where,prefix_args,pr_prefix)
-            for selected, selected_col in ((business,'business'),(location,'location'),(plant,'plant')):
-                if selected: add_filter(prefix_where,prefix_args,selected,selected_col)
-            add_filter(prefix_where,prefix_args,'|'.join(cfg.get('business') or []),'business')
-            add_filter(prefix_where,prefix_args,'|'.join(cfg.get('locations') or []),'location')
-            add_filter(prefix_where,prefix_args,'|'.join(cfg.get('plants') or []),'plant')
-            if key in ('business','location','plant'): 
-                configured=(cfg.get('business',[]) if key=='business' else cfg.get('locations',[]) if key=='location' else cfg.get('plants',[]))
-                if configured: add_filter(prefix_where,prefix_args,'|'.join(configured),col)
-            prefix_sql=(' AND '+' AND '.join(prefix_where)) if prefix_where else ''
-            values=[r[0] for r in c.execute(f"SELECT DISTINCT {col} FROM pending_tasks WHERE snapshot_id=? AND {col} IS NOT NULL AND TRIM({col})<>''"+(" AND storage_location<>'-'" if key=='storage_location' else '')+extra+prefix_sql+f" ORDER BY {col}",(s['id'],*prefix_args))]
-            out[key]=[]
+        prefix_where=[]; prefix_args=[]
+        _append_department_pair_scope(prefix_where,prefix_args,'')
+        for selected, selected_col in ((business,'business'),(location,'location'),(plant,'plant')):
+            if selected: add_filter(prefix_where,prefix_args,selected,selected_col)
+        add_filter(prefix_where,prefix_args,'|'.join(cfg.get('business') or []),'business')
+        add_filter(prefix_where,prefix_args,'|'.join(cfg.get('locations') or []),'location')
+        add_filter(prefix_where,prefix_args,'|'.join(cfg.get('plants') or []),'plant')
+        prefix_sql=(' AND '+' AND '.join(prefix_where)) if prefix_where else ''
+        raw_filter_rows = c.execute(
+            "SELECT DISTINCT business, plant, location, sourcing, step_name, tat_status, task_owner, storage_location, LEFT(COALESCE(pr_number,''), 3) AS pr_pfx "
+            "FROM pending_tasks WHERE snapshot_id=?" + extra + prefix_sql,
+            (s['id'], *prefix_args),
+        ).fetchall()
+        buckets = {k: set() for k in ('business','plant','location','sourcing','step','tat','task_owner','storage_location')}
+        col_map = [('business','business'),('plant','plant'),('location','location'),('sourcing','sourcing'),('step','step_name'),('tat','tat_status'),('task_owner','task_owner'),('storage_location','storage_location')]
+        wanted_prefixes = tuple(PROCUREMENT_PREFIXES.get(pr_prefix, ())) if pr_prefix in PROCUREMENT_PREFIXES else ()
+        for rr in raw_filter_rows:
+            for key, col in col_map:
+                val = rr[col]
+                if val is None or not str(val).strip():
+                    continue
+                if key == 'storage_location':
+                    if str(val).strip() == '-':
+                        continue
+                    pfx = str(rr['pr_pfx'] or '')
+                    if wanted_prefixes and not any(pfx.startswith(p) for p in wanted_prefixes):
+                        continue
+                    if pr_prefix == 'other' and pfx in ('160','84','084','150','130'):
+                        continue
+                buckets[key].add(val)
+        for key, _ in col_map:
+            values = sorted(buckets[key], key=lambda x: str(x).casefold())
+            out[key] = []
             for v in values:
                 is_default=(key=='business' and v in supply_default_business) or (key=='location' and v in supply_default_locations) or (key=='plant' and (v in supply_default_plants if supply_default_plants else False))
                 out[key].append({'value':v,'label':v,'default':bool(is_default)})
-        creator_where_pending=['snapshot_id=?', "pr_creator_name IS NOT NULL", "TRIM(pr_creator_name)<>''", "pr_creator_name<>'-'"]
-        creator_args_pending=[s['id']]
-        creator_where_po=['snapshot_id=?', "pr_creator_name IS NOT NULL", "TRIM(pr_creator_name)<>''", "pr_creator_name<>'-'"]
-        creator_args_po=[s['id']]
-        if scope != 'all':
-            creator_where_pending.append("business IN ('JSW Steel Ltd.','JSW Green Steel Ltd.','JSW JFE Steel Limited')")
-            creator_where_po.append("business IN ('JSW Steel Ltd.','JSW Green Steel Ltd.','JSW JFE Steel Limited')")
-        # Cascade creator choices to the selected company, location and plant.
-        for value, col in ((business,'business'),(location,'location'),(plant,'plant')):
-            selected_values=vals(value)
-            if selected_values:
-                marks=','.join(['?']*len(selected_values))
-                creator_where_pending.append(f'{col} IN ({marks})'); creator_args_pending.extend(selected_values)
-                creator_where_po.append(f'{col} IN ({marks})'); creator_args_po.extend(selected_values)
-        for clauses,args in ((creator_where_pending,creator_args_pending),(creator_where_po,creator_args_po)):
-            if pr_prefix in PROCUREMENT_PREFIXES:
-                clauses.append('('+' OR '.join(['pr_number LIKE ?']*len(PROCUREMENT_PREFIXES[pr_prefix]))+')')
-                args.extend([x+'%' for x in PROCUREMENT_PREFIXES[pr_prefix]])
-            elif pr_prefix == 'other':
-                clauses.append("(pr_number NOT LIKE '160%' AND pr_number NOT LIKE '84%' AND pr_number NOT LIKE '084%' AND pr_number NOT LIKE '150%' AND pr_number NOT LIKE '130%')")
-        sql='SELECT pr_creator_name FROM pending_tasks WHERE '+' AND '.join(creator_where_pending)+' UNION SELECT pr_creator_name FROM po_records WHERE '+' AND '.join(creator_where_po)+' ORDER BY pr_creator_name'
-        available=[r[0] for r in c.execute(sql,creator_args_pending+creator_args_po)]
+        available = []
+        if pr_prefix != 'supply':
+            creator_where_pending=['snapshot_id=?', "pr_creator_name IS NOT NULL", "TRIM(pr_creator_name)<>''", "pr_creator_name<>'-'"]
+            creator_args_pending=[s['id']]
+            creator_where_po=['snapshot_id=?', "pr_creator_name IS NOT NULL", "TRIM(pr_creator_name)<>''", "pr_creator_name<>'-'"]
+            creator_args_po=[s['id']]
+            if scope != 'all':
+                creator_where_pending.append("business IN ('JSW Steel Ltd.','JSW Green Steel Ltd.','JSW JFE Steel Limited')")
+                creator_where_po.append("business IN ('JSW Steel Ltd.','JSW Green Steel Ltd.','JSW JFE Steel Limited')")
+            # Cascade creator choices to the selected company, location and plant.
+            for value, col in ((business,'business'),(location,'location'),(plant,'plant')):
+                selected_values=vals(value)
+                if selected_values:
+                    marks=','.join(['?']*len(selected_values))
+                    creator_where_pending.append(f'{col} IN ({marks})'); creator_args_pending.extend(selected_values)
+                    creator_where_po.append(f'{col} IN ({marks})'); creator_args_po.extend(selected_values)
+            for clauses,args in ((creator_where_pending,creator_args_pending),(creator_where_po,creator_args_po)):
+                if pr_prefix in PROCUREMENT_PREFIXES:
+                    clauses.append('('+' OR '.join(['pr_number LIKE ?']*len(PROCUREMENT_PREFIXES[pr_prefix]))+')')
+                    args.extend([x+'%' for x in PROCUREMENT_PREFIXES[pr_prefix]])
+                elif pr_prefix == 'other':
+                    clauses.append("(pr_number NOT LIKE '160%' AND pr_number NOT LIKE '84%' AND pr_number NOT LIKE '084%' AND pr_number NOT LIKE '150%' AND pr_number NOT LIKE '130%')")
+            sql='SELECT pr_creator_name FROM pending_tasks WHERE '+' AND '.join(creator_where_pending)+' UNION SELECT pr_creator_name FROM po_records WHERE '+' AND '.join(creator_where_po)+' ORDER BY pr_creator_name'
+            available=[r[0] for r in c.execute(sql,creator_args_pending+creator_args_po)]
 
         # Editable Supply creator cohort configured in Dashboard Settings.
         # Dashboard Settings stores the canonical display names selected by the
@@ -1319,15 +1103,10 @@ def filters(scope:str='focus',pr_prefix:str='supply',business:str='',location:st
         out['pr_creator']=[{'value':v,'label':v,'default':v in supply_defaults} for v in available]
         out['pr_creator_default_count']=len(supply_defaults) if pr_prefix=='supply' else len(available)
         out['pr_creator_default_names']=sorted(supply_default_names,key=str.casefold) if pr_prefix=='supply' else []
-        vx=vertical_sql()
-        # Workflow vertical options are discovered from the latest imported
-        # workflow task values. They are not a PR Creator assignment list.
+        # Workflow vertical options are derived from the already-fetched distinct
+        # workflow step names rather than rescanning 80k+ rows in SQL.
         try:
-            if s:
-                observed=c.execute(f"SELECT DISTINCT {vertical_sql()} AS vertical_name FROM pending_tasks WHERE snapshot_id=? ORDER BY vertical_name",(s['id'],)).fetchall()
-                out['vertical']=[r['vertical_name'] for r in observed if r['vertical_name']]
-            else:
-                out['vertical']=[]
+            out['vertical'] = sorted({step_vertical(st) for st in buckets['step'] if st})
         except Exception:
             out['vertical']=[]
         out['procurement_vertical']=['Supply','Service','Capex']
@@ -1397,7 +1176,7 @@ def get_approved_department_master():
     require_super_admin()
     with db() as c:
         _ensure_department_master(c)
-        rows=c.execute("SELECT plant_code,storage_location_code,storage_location_name,department,location_name,supply_pending_rows,mapping_status,reviewer_comments FROM department_storage_master ORDER BY CAST(plant_code AS INTEGER),CAST(storage_location_code AS INTEGER)").fetchall()
+        rows=c.execute("SELECT plant_code,storage_location_code,storage_location_name,department,location_name,supply_pending_rows,mapping_status,reviewer_comments FROM department_storage_master ORDER BY TRY_CAST(plant_code AS BIGINT),plant_code,TRY_CAST(storage_location_code AS BIGINT),storage_location_code").fetchall()
         departments=sorted({str(r['department']) for r in rows},key=str.casefold)
         return {'version':DEPARTMENT_MASTER_VERSION,'record_count':len(rows),'confirmed_count':sum(1 for r in rows if r['mapping_status']=='CONFIRMED'),'departments':departments,'items':[dict(r) for r in rows],'unmapped_label':'Unmapped','matching_key':['plant_code','storage_location_code'],'supply_pr_prefixes':['160','084']}
 
@@ -1474,7 +1253,7 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
     with db() as c:
         _ensure_supply_admin_tables(c)
         s=latest(c); sid=s['id']
-        where=['snapshot_id=?',_supply_creator_exclusion_sql()]; args=[sid]; where.append('1=1'+scope_sql(scope))
+        where=['snapshot_id=?',_fast_creator_exclusion_sql(c)]; args=[sid]; where.append('1=1'+scope_sql(scope))
         _append_department_pair_scope(where,args,'')
         for v,col in [(business,'business'),(plant,'plant'),(location,'location'),
                       (sourcing,'sourcing'),(step,'step_name'),(tat,'tat_status'),
@@ -1493,7 +1272,7 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
         # PO existence is a PR-level fact. Do not filter PO rows by workflow stage,
         # task owner, TAT or exact creator spelling; reconcile against the selected
         # pending PR population instead.
-        po_where=['snapshot_id=?',_supply_creator_exclusion_sql('po_records.')]; po_args=[sid]; po_where.append('1=1'+scope_sql(scope))
+        po_where=['snapshot_id=?',_fast_creator_exclusion_sql(c, 'po_records.')]; po_args=[sid]; po_where.append('1=1'+scope_sql(scope))
         _append_department_pair_scope(po_where,po_args,'po_records.',po_table=True)
         # PO existence is checked by PR number within the company/prefix scope.
         # Do not require the PO row's plant/location to match the pending row:
@@ -1506,7 +1285,7 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
 
         # Separately calculate PO-created PRs for the selected creator / plant /
         # location cohort, including PRs no longer present in Pending Cases.
-        po_cohort_where=['snapshot_id=?',_supply_creator_exclusion_sql('o.')]; po_cohort_args=[sid]
+        po_cohort_where=['snapshot_id=?',_fast_creator_exclusion_sql(c, 'o.')]; po_cohort_args=[sid]
         po_cohort_where.append('1=1'+scope_sql(scope))
         _append_department_pair_scope(po_cohort_where,po_cohort_args,'o.',po_table=True)
         for v,col in [(business,'business'),(plant,'plant'),(location,'location')]:
@@ -1531,7 +1310,7 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
         # Cumulative PO-created KPI: include every retained Ariba report snapshot,
         # while keeping the conversion-rate cohort above tied to the latest snapshot.
         # PRs repeated in multiple daily reports are counted once by PR number.
-        po_history_where=[_supply_creator_exclusion_sql('o.'),'1=1'+scope_sql(scope,'o')]
+        po_history_where=[_fast_creator_exclusion_sql(c, 'o.'),'1=1'+scope_sql(scope,'o')]
         po_history_args=[]
         _append_department_pair_scope(po_history_where,po_history_args,'o.',po_table=True)
         for v,col in [(business,'business'),(plant,'plant'),(location,'location')]:
@@ -1555,22 +1334,6 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
         selected_storage=vals(storage_location)
         if auth_user and auth_user.get('role') == 'USER_DEPARTMENT':
             selected_storage=sorted(set(selected_storage) & set((_AUTH_USER.get() or {}).get('storage_locations') or [])) if selected_storage else list((_AUTH_USER.get() or {}).get('storage_locations') or [])
-        if selected_storage and po_created_all_ids:
-            hist_marks=','.join(['?']*len(po_created_all_ids))
-            hist_storage_rows=c.execute(f"""
-                SELECT p.pr_number,p.storage_location,s.report_date,p.task_start_date,p.id
-                FROM pending_tasks p JOIN snapshot_runs s ON s.id=p.snapshot_id
-                WHERE p.pr_number IN ({hist_marks})
-                  AND p.storage_location IS NOT NULL AND TRIM(p.storage_location)<>''
-                  AND p.storage_location<>'-'
-                ORDER BY s.report_date DESC,s.id DESC,p.task_start_date DESC,p.id DESC
-            """,list(po_created_all_ids)).fetchall()
-            latest_history_storage={}
-            for rr in hist_storage_rows:
-                latest_history_storage.setdefault(str(rr['pr_number']),str(rr['storage_location']).strip())
-            selected_norm={normalize_storage_location(x) for x in selected_storage}
-            po_created_all_ids={pr for pr in po_created_all_ids
-                                if normalize_storage_location(latest_history_storage.get(pr,'')) in selected_norm}
         po_created_ids={str(r['pr_number']) for r in po_rows_for_vertical if r['pr_number']}
         source_to_vertical={'CPC':'CPT','GBS':'GBS','LOCATION BUYER':'LB'}
         po_created_vertical_ids={v:set() for v in ('CPT','GBS','LB')}
@@ -1582,28 +1345,43 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
                 po_created_vertical_ids[vertical_name].add(pr)
         # Department selection also applies to PO-created PRs. PO Analysis has no
         # Storage Location column, so resolve each PR to its latest known source
-        # storage location across retained Pending Cases snapshots. This preserves
-        # completed PRs that have disappeared from the latest pending report.
-        if selected_storage and po_created_ids:
-            marks=','.join(['?']*len(po_created_ids))
-            history_rows=c.execute(f"""
+        # storage location across retained Pending Cases snapshots in one #temp join.
+        all_po_lookup_ids = po_created_all_ids | po_created_ids
+        if selected_storage and all_po_lookup_ids:
+            c.execute('CREATE TEMP TABLE IF NOT EXISTS requested_pr_numbers (pr_number TEXT PRIMARY KEY)')
+            c.execute('DELETE FROM requested_pr_numbers')
+            c.executemany('INSERT INTO requested_pr_numbers(pr_number) VALUES(?)', [(x,) for x in all_po_lookup_ids])
+            hist_storage_rows=c.execute("""
                 SELECT p.pr_number,p.storage_location,s.report_date,p.task_start_date,p.id
-                FROM pending_tasks p JOIN snapshot_runs s ON s.id=p.snapshot_id
-                WHERE p.pr_number IN ({marks})
-                  AND p.storage_location IS NOT NULL AND TRIM(p.storage_location)<>''
+                FROM pending_tasks p
+                JOIN requested_pr_numbers q ON q.pr_number=p.pr_number
+                JOIN snapshot_runs s ON s.id=p.snapshot_id
+                WHERE p.storage_location IS NOT NULL AND TRIM(p.storage_location)<>''
                   AND p.storage_location<>'-'
                 ORDER BY s.report_date DESC,s.id DESC,p.task_start_date DESC,p.id DESC
-            """,list(po_created_ids)).fetchall()
-            latest_storage={}
-            for rr in history_rows:
-                latest_storage.setdefault(str(rr['pr_number']),str(rr['storage_location']).strip())
+            """).fetchall()
+            latest_history_storage={}
+            for rr in hist_storage_rows:
+                latest_history_storage.setdefault(str(rr['pr_number']),str(rr['storage_location']).strip())
             selected_norm={normalize_storage_location(x) for x in selected_storage}
+            po_created_all_ids={pr for pr in po_created_all_ids
+                                if normalize_storage_location(latest_history_storage.get(pr,'')) in selected_norm}
             po_created_ids={pr for pr in po_created_ids
-                            if normalize_storage_location(latest_storage.get(str(pr),'')) in selected_norm}
+                            if normalize_storage_location(latest_history_storage.get(str(pr),'')) in selected_norm}
             for vertical_name in po_created_vertical_ids:
                 po_created_vertical_ids[vertical_name].intersection_update(po_created_ids)
 
-        raw_rows=[dict(r) for r in c.execute(f"SELECT * FROM pending_tasks WHERE {w} AND (LOWER(TRIM(COALESCE(step_name,''))) NOT LIKE '1.a verify pr details%' AND LOWER(TRIM(COALESCE(step_name,'')))<>'1a. verify pr details')",args)]
+        _SUMMARY_COLS = (
+            "id, pr_number, step_name, task_start_date, begin_date, pr_value, "
+            "tat_status, tat_days, pr_creator_name, pr_creator, task_owner, "
+            "location, plant, storage_location, storage_location_code, sourcing"
+        )
+        all_rows=[dict(r) for r in c.execute(f"SELECT {_SUMMARY_COLS} FROM pending_tasks WHERE {w}",args)]
+        raw_rows=[
+            r for r in all_rows
+            if not (str(r.get('step_name') or '').strip().lower().startswith('1.a verify pr details')
+                    or str(r.get('step_name') or '').strip().lower() == '1a. verify pr details')
+        ]
         # Distinct PR cohort before PO reconciliation; then remove any PR with a PO.
         raw_prs={r['pr_number'] for r in raw_rows if r.get('pr_number')}
         pending_ids=raw_prs-po_ids
@@ -1623,7 +1401,6 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
         # NA / Unmapped workload: include 1.A Verify PR Details explicitly,
         # plus latest active workflow stages that do not have an approved SLA.
         # This population is separate from the standard pending KPI by design.
-        all_rows=[dict(r) for r in c.execute(f"SELECT * FROM pending_tasks WHERE {w}",args)]
         all_prs={r['pr_number'] for r in all_rows if r.get('pr_number')} - po_ids
         all_latest={}
         for r in all_rows:
@@ -1742,7 +1519,8 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
         if missing_creator_prs:
             c.execute('CREATE TEMP TABLE IF NOT EXISTS creator_lookup_prs (pr_number TEXT PRIMARY KEY)')
             c.execute('DELETE FROM creator_lookup_prs')
-            c.executemany('INSERT OR IGNORE INTO creator_lookup_prs(pr_number) VALUES(?)',[(x,) for x in missing_creator_prs if x])
+            uniq_missing = list(dict.fromkeys(x for x in missing_creator_prs if x))
+            c.executemany('INSERT INTO creator_lookup_prs(pr_number) VALUES(?)',[(x,) for x in uniq_missing])
             history_rows=c.execute('''
                 SELECT p.pr_number,p.pr_creator_name,p.snapshot_id FROM pending_tasks p
                 JOIN creator_lookup_prs q ON q.pr_number=p.pr_number
@@ -1891,7 +1669,7 @@ def vertical_owners(business:str='',plant:str='',location:str='',sourcing:str=''
     with db() as c:
         _ensure_supply_admin_tables(c)
         sn=latest(c); sid=sn['id']; cfg=ensure_settings(c)
-        where=['snapshot_id=?',_supply_creator_exclusion_sql(),"COALESCE(pr_number,'')<>''","(LOWER(TRIM(COALESCE(step_name,''))) NOT LIKE '1.a verify pr details%' AND LOWER(TRIM(COALESCE(step_name,'')))<>'1a. verify pr details')"]; args=[sid]
+        where=['snapshot_id=?',_fast_creator_exclusion_sql(c),"COALESCE(pr_number,'')<>''","(LOWER(TRIM(COALESCE(step_name,''))) NOT LIKE '1.a verify pr details%' AND LOWER(TRIM(COALESCE(step_name,'')))<>'1a. verify pr details')"]; args=[sid]
         where.append('1=1'+scope_sql(scope))
         # USER_DEPARTMENT sees only PRs belonging to its approved plant +
         # storage-location department pairs. Apply this before aggregating
@@ -1905,7 +1683,7 @@ def vertical_owners(business:str='',plant:str='',location:str='',sourcing:str=''
         if vertical:
             where.append(vertical_sql()+' IN ('+','.join('?' for _ in vals(vertical))+')')
             args.extend(vals(vertical))
-        po_where=['snapshot_id=?',_supply_creator_exclusion_sql('po_records.'),'1=1'+scope_sql(scope)]; po_args=[sid]
+        po_where=['snapshot_id=?',_fast_creator_exclusion_sql(c, 'po_records.'),'1=1'+scope_sql(scope)]; po_args=[sid]
         _append_department_pair_scope(po_where,po_args,'po_records.',po_table=True)
         add_filter(po_where,po_args,business,'business')
         add_pr_prefix(po_where,po_args,pr_prefix)
@@ -1964,7 +1742,7 @@ def unmapped_prs(business:str='',plant:str='',location:str='',sourcing:str='',st
     with db() as c:
         _ensure_supply_admin_tables(c)
         sn=latest(c); sid=sn['id']; cfg=ensure_settings(c)
-        where=['snapshot_id=?',_supply_creator_exclusion_sql(),"COALESCE(pr_number,'')<>''",'1=1'+scope_sql(scope)]; args=[sid]
+        where=['snapshot_id=?',_fast_creator_exclusion_sql(c),"COALESCE(pr_number,'')<>''",'1=1'+scope_sql(scope)]; args=[sid]
         _append_department_pair_scope(where,args,'')
         for value,col in [(business,'business'),(plant,'plant'),(location,'location'),(sourcing,'sourcing'),(step,'step_name'),(tat,'tat_status'),(task_owner,'task_owner'),(storage_location,'storage_location')]: add_filter(where,args,value,col)
         # Creator selection is not a dashboard-wide population filter.
@@ -1972,7 +1750,7 @@ def unmapped_prs(business:str='',plant:str='',location:str='',sourcing:str='',st
         if vertical:
             vv=vals(vertical); where.append(vertical_sql()+' IN ('+','.join('?' for _ in vv)+')'); args.extend(vv)
         rows=[dict(r) for r in c.execute('SELECT * FROM pending_tasks WHERE '+' AND '.join(where),args)]
-        po_where=['snapshot_id=?',_supply_creator_exclusion_sql('po_records.'),'1=1'+scope_sql(scope)]; po_args=[sid]
+        po_where=['snapshot_id=?',_fast_creator_exclusion_sql(c, 'po_records.'),'1=1'+scope_sql(scope)]; po_args=[sid]
         _append_department_pair_scope(po_where,po_args,'po_records.',po_table=True)
         add_filter(po_where,po_args,business,'business'); add_pr_prefix(po_where,po_args,pr_prefix)
         po_ids={r[0] for r in c.execute('SELECT DISTINCT pr_number FROM po_records WHERE '+' AND '.join(po_where),po_args) if r[0]}
@@ -2034,7 +1812,8 @@ def records(q:str='',business:str='',plant:str='',location:str='',sourcing:str='
             if numeric:
                 c.execute('CREATE TEMP TABLE IF NOT EXISTS requested_pr_numbers (pr_number TEXT PRIMARY KEY)')
                 c.execute('DELETE FROM requested_pr_numbers')
-                c.executemany('INSERT OR IGNORE INTO requested_pr_numbers(pr_number) VALUES(?)', [(str(x),) for x in tokens])
+                uniq_tokens = list(dict.fromkeys(str(x) for x in tokens if x))
+                c.executemany('INSERT INTO requested_pr_numbers(pr_number) VALUES(?)', [(x,) for x in uniq_tokens])
                 cond_p='EXISTS (SELECT 1 FROM requested_pr_numbers q WHERE q.pr_number=p.pr_number)'
                 cond_o='EXISTS (SELECT 1 FROM requested_pr_numbers q WHERE q.pr_number=o.pr_number)'
                 qp=[]; qo=[]
@@ -2121,7 +1900,7 @@ def records(q:str='',business:str='',plant:str='',location:str='',sourcing:str='
     
     with db() as c:
         _ensure_supply_admin_tables(c)
-        s=latest(c); wh=['p.snapshot_id=?',_supply_creator_exclusion_sql('p.'),"(LOWER(TRIM(COALESCE(p.step_name,''))) NOT LIKE '1.a verify pr details%' AND LOWER(TRIM(COALESCE(p.step_name,'')))<>'1a. verify pr details')"]; a=[s['id']]; wh.append('1=1'+scope_sql(scope,'p')); _append_department_pair_scope(wh,a,'p.')
+        s=latest(c); wh=['p.snapshot_id=?',_fast_creator_exclusion_sql(c, 'p.'),"(LOWER(TRIM(COALESCE(p.step_name,''))) NOT LIKE '1.a verify pr details%' AND LOWER(TRIM(COALESCE(p.step_name,'')))<>'1a. verify pr details')"]; a=[s['id']]; wh.append('1=1'+scope_sql(scope,'p')); _append_department_pair_scope(wh,a,'p.')
         for v,col in [(business,'business'),(plant,'plant'),(location,'location'),(sourcing,'sourcing'),(step,'step_name'),(tat,'tat_status'),(task_owner,'task_owner'),(storage_location,'storage_location')]: add_filter(wh,a,v,col,'p.')
         add_creator_filter(wh,a,pr_creator,'p.',ensure_settings(c))
         add_pr_prefix(wh,a,pr_prefix,'p.')
@@ -2136,33 +1915,161 @@ def records(q:str='',business:str='',plant:str='',location:str='',sourcing:str='
                 wh.append('(p.pr_number LIKE ? OR p.project_id LIKE ? OR p.rfq LIKE ? OR p.pr_creator_name LIKE ? OR p.task_owner LIKE ? OR p.project_owner LIKE ? OR p.storage_location LIKE ?)')
                 a += [f'%{q}%']*7
         where=' AND '.join(wh)
-        rows=[dict(r) for r in c.execute(f'''SELECT p.pr_number,MAX(p.project_id) project_id,MAX(p.rfq) rfq,MAX(p.business) business,MAX(p.plant) plant,MAX(p.location) location,
-           GROUP_CONCAT(DISTINCT p.sourcing) sourcing,GROUP_CONCAT(DISTINCT COALESCE(NULLIF(trim(p.step_name),''),'#N/A / Missing stage')) current_stage,GROUP_CONCAT(DISTINCT {vertical_sql('p')}) verticals,GROUP_CONCAT(DISTINCT CASE WHEN LOWER(TRIM(COALESCE(p.task_owner,'')))='unclassified' THEN 'Task owner not classified in source' WHEN TRIM(COALESCE(p.task_owner,''))='' THEN 'Task owner not specified in source' ELSE p.task_owner END) task_owners,
-           MAX(p.tat_status) tat_status,MAX(p.tat_days) tat_days,MAX(p.total_days) total_days,COALESCE(
-           MAX(CASE WHEN TRIM(COALESCE(p.pr_creator_name,'')) NOT IN ('','-') THEN TRIM(p.pr_creator_name)
-                    WHEN p.pr_creator='01095091' THEN 'Sagar Gupta'
-                    WHEN p.pr_creator='01092322' THEN 'Priyanka K Yengandalwar' END),
-           (SELECT MAX(CASE WHEN TRIM(COALESCE(o.pr_creator_name,'')) NOT IN ('','-') THEN TRIM(o.pr_creator_name)
-                            WHEN o.pr_creator='01095091' THEN 'Sagar Gupta'
-                            WHEN o.pr_creator='01092322' THEN 'Priyanka K Yengandalwar' END)
-            FROM po_records o WHERE o.snapshot_id=p.snapshot_id AND o.pr_number=p.pr_number),
-           (SELECT MAX(CASE WHEN TRIM(COALESCE(h.pr_creator_name,'')) NOT IN ('','-') THEN TRIM(h.pr_creator_name)
+        flat_pending = c.execute(f'''SELECT p.pr_number,p.project_id,p.rfq,p.business,p.plant,p.location,
+           p.sourcing,p.step_name,p.task_owner,p.tat_status,p.tat_days,p.total_days,
+           p.pr_creator_name,p.pr_creator,p.project_owner,p.pr_value,
+           p.material_group,p.description,p.purchasing_group,p.pac,p.pr_document_type,
+           p.storage_location,p.storage_location_code
+           FROM pending_tasks p WHERE {where}''',a).fetchall()
+        grouped_pending = {}
+        for r in flat_pending:
+            pr = r['pr_number']
+            if not pr:
+                continue
+            g = grouped_pending.get(pr)
+            if g is None:
+                g = {
+                    'pr_number': pr,
+                    'project_id': r['project_id'],
+                    'rfq': r['rfq'],
+                    'business': r['business'],
+                    'plant': r['plant'],
+                    'location': r['location'],
+                    '_sourcing': [],
+                    '_stages': [],
+                    '_owners': [],
+                    'tat_status': r['tat_status'],
+                    'tat_days': r['tat_days'],
+                    'total_days': r['total_days'],
+                    'pr_creator_name': None,
+                    'project_owner': r['project_owner'],
+                    'pr_value': r['pr_value'],
+                    'material_group': r['material_group'] or None,
+                    'description': r['description'] or None,
+                    'purchasing_group': r['purchasing_group'] or None,
+                    'pac': r['pac'] or None,
+                    'pr_document_type': r['pr_document_type'] or None,
+                    'task_rows': 0,
+                    '_sloc': [],
+                    '_sloc_code': [],
+                }
+                grouped_pending[pr] = g
+            g['task_rows'] += 1
+            for fld, max_only in (('project_id', True), ('rfq', True), ('business', True), ('plant', True), ('location', True), ('tat_status', True), ('project_owner', True)):
+                v = r[fld]
+                if v is not None and (g[fld] is None or str(v) > str(g[fld])):
+                    g[fld] = v
+            for num_fld in ('tat_days', 'total_days', 'pr_value'):
+                v = r[num_fld]
+                if v is not None and (g[num_fld] is None or v > g[num_fld]):
+                    g[num_fld] = v
+            for opt_fld in ('material_group', 'description', 'purchasing_group', 'pac', 'pr_document_type'):
+                v = r[opt_fld]
+                if v and (not g[opt_fld] or str(v) > str(g[opt_fld])):
+                    g[opt_fld] = v
+            src = r['sourcing']
+            if src and src not in g['_sourcing']:
+                g['_sourcing'].append(src)
+            stg = str(r['step_name'] or '').strip() or '#N/A / Missing stage'
+            if stg not in g['_stages']:
+                g['_stages'].append(stg)
+            own_raw = str(r['task_owner'] or '').strip()
+            own = 'Task owner not classified in source' if own_raw.lower() == 'unclassified' else ('Task owner not specified in source' if not own_raw else r['task_owner'])
+            if own not in g['_owners']:
+                g['_owners'].append(own)
+            sl = r['storage_location']
+            if sl and sl not in g['_sloc']:
+                g['_sloc'].append(sl)
+            slc = r['storage_location_code']
+            if slc and slc not in g['_sloc_code']:
+                g['_sloc_code'].append(slc)
+            cname = str(r['pr_creator_name'] or '').strip()
+            cname = cname if cname not in ('', '-') else ('Sagar Gupta' if r['pr_creator'] == '01095091' else ('Priyanka K Yengandalwar' if r['pr_creator'] == '01092322' else ''))
+            if cname and (not g['pr_creator_name'] or cname > g['pr_creator_name']):
+                g['pr_creator_name'] = cname
+
+        rows = []
+        for g in grouped_pending.values():
+            g['sourcing'] = ','.join(g.pop('_sourcing')) or None
+            stages = g.pop('_stages')
+            g['current_stage'] = ','.join(stages)
+            g['verticals'] = ','.join(dict.fromkeys(step_vertical(st) for st in stages))
+            g['task_owners'] = ','.join(g.pop('_owners')) or None
+            g['storage_location'] = ','.join(g.pop('_sloc')) or None
+            g['storage_location_codes'] = ','.join(g.pop('_sloc_code')) or None
+            rows.append(g)
+
+        po_by_pr = {}
+        if rows:
+            for orow in c.execute(
+                '''SELECT o.pr_number, o.po_number, o.po_date, o.po_creator,
+                   o.material_group, o.description, o.purchasing_group, o.pac,
+                   o.pr_document_type, o.pr_creator_name, o.pr_creator
+                   FROM po_records o WHERE o.snapshot_id=?''',
+                (s['id'],),
+            ):
+                pr = str(orow['pr_number'] or '')
+                if not pr:
+                    continue
+                pinfo = po_by_pr.get(pr)
+                if pinfo is None:
+                    pinfo = {'_po': [], '_poc': [], 'po_date': orow['po_date'],
+                             'material_group': orow['material_group'] or None, 'description': orow['description'] or None,
+                             'purchasing_group': orow['purchasing_group'] or None, 'pac': orow['pac'] or None,
+                             'pr_document_type': orow['pr_document_type'] or None, 'pr_creator_name': None}
+                    po_by_pr[pr] = pinfo
+                if orow['po_number'] and orow['po_number'] not in pinfo['_po']:
+                    pinfo['_po'].append(orow['po_number'])
+                if orow['po_creator'] and orow['po_creator'] not in pinfo['_poc']:
+                    pinfo['_poc'].append(orow['po_creator'])
+                if orow['po_date'] and (not pinfo['po_date'] or str(orow['po_date']) > str(pinfo['po_date'])):
+                    pinfo['po_date'] = orow['po_date']
+                for opt_fld in ('material_group', 'description', 'purchasing_group', 'pac', 'pr_document_type'):
+                    v = orow[opt_fld]
+                    if v and (not pinfo[opt_fld] or str(v) > str(pinfo[opt_fld])):
+                        pinfo[opt_fld] = v
+                cname = str(orow['pr_creator_name'] or '').strip()
+                cname = cname if cname not in ('', '-') else ('Sagar Gupta' if orow['pr_creator'] == '01095091' else ('Priyanka K Yengandalwar' if orow['pr_creator'] == '01092322' else ''))
+                if cname and (not pinfo['pr_creator_name'] or cname > pinfo['pr_creator_name']):
+                    pinfo['pr_creator_name'] = cname
+        missing_creator_prs = []
+        for row in rows:
+            po_info = po_by_pr.get(str(row['pr_number']))
+            if po_info:
+                row['po_numbers'] = ','.join(po_info['_po']) or None
+                row['po_date'] = po_info['po_date']
+                row['po_creators'] = ','.join(po_info['_poc']) or None
+                for col in ('pr_creator_name', 'material_group', 'description', 'purchasing_group', 'pac', 'pr_document_type'):
+                    if not row.get(col) and po_info[col]:
+                        row[col] = po_info[col]
+            else:
+                row['po_numbers'] = None
+                row['po_date'] = None
+                row['po_creators'] = None
+            if not row.get('pr_creator_name'):
+                missing_creator_prs.append(str(row['pr_number']))
+        if missing_creator_prs:
+            c.execute('CREATE TEMP TABLE IF NOT EXISTS creator_lookup_prs (pr_number TEXT PRIMARY KEY)')
+            c.execute('DELETE FROM creator_lookup_prs')
+            uniq_missing = list(dict.fromkeys(x for x in missing_creator_prs if x))
+            c.executemany('INSERT INTO creator_lookup_prs(pr_number) VALUES(?)', [(x,) for x in uniq_missing])
+            hist_creators = {}
+            for hr in c.execute(
+                '''SELECT h.pr_number,
+                   MAX(CASE WHEN TRIM(COALESCE(h.pr_creator_name,'')) NOT IN ('','-') THEN TRIM(h.pr_creator_name)
                             WHEN h.pr_creator='01095091' THEN 'Sagar Gupta'
-                            WHEN h.pr_creator='01092322' THEN 'Priyanka K Yengandalwar' END)
-            FROM pending_tasks h WHERE h.pr_number=p.pr_number)) pr_creator_name,MAX(p.project_owner) project_owner,
-           MAX(p.pr_value) pr_value,
-           COALESCE(MAX(NULLIF(p.material_group,'')),(SELECT MAX(NULLIF(o.material_group,'')) FROM po_records o WHERE o.snapshot_id=p.snapshot_id AND o.pr_number=p.pr_number)) material_group,
-           COALESCE(MAX(NULLIF(p.description,'')),(SELECT MAX(NULLIF(o.description,'')) FROM po_records o WHERE o.snapshot_id=p.snapshot_id AND o.pr_number=p.pr_number)) description,
-           COALESCE(MAX(NULLIF(p.purchasing_group,'')),(SELECT MAX(NULLIF(o.purchasing_group,'')) FROM po_records o WHERE o.snapshot_id=p.snapshot_id AND o.pr_number=p.pr_number)) purchasing_group,
-           COALESCE(MAX(NULLIF(p.pac,'')),(SELECT MAX(NULLIF(o.pac,'')) FROM po_records o WHERE o.snapshot_id=p.snapshot_id AND o.pr_number=p.pr_number)) pac,
-           COALESCE(MAX(NULLIF(p.pr_document_type,'')),(SELECT MAX(NULLIF(o.pr_document_type,'')) FROM po_records o WHERE o.snapshot_id=p.snapshot_id AND o.pr_number=p.pr_number)) pr_document_type,
-           COUNT(*) task_rows,GROUP_CONCAT(DISTINCT p.storage_location) storage_location,GROUP_CONCAT(DISTINCT p.storage_location_code) storage_location_codes,
-           (SELECT GROUP_CONCAT(DISTINCT o.po_number) FROM po_records o WHERE o.snapshot_id=p.snapshot_id AND o.pr_number=p.pr_number) po_numbers,
-           (SELECT MAX(o.po_date) FROM po_records o WHERE o.snapshot_id=p.snapshot_id AND o.pr_number=p.pr_number) po_date,
-           (SELECT GROUP_CONCAT(DISTINCT o.po_creator) FROM po_records o WHERE o.snapshot_id=p.snapshot_id AND o.pr_number=p.pr_number) po_creators
-           FROM pending_tasks p WHERE {where} GROUP BY p.pr_number ORDER BY MAX(COALESCE(p.tat_days,0)) DESC''',a)]
+                            WHEN h.pr_creator='01092322' THEN 'Priyanka K Yengandalwar' END) AS cname
+                   FROM pending_tasks h
+                   JOIN creator_lookup_prs q ON q.pr_number=h.pr_number
+                   GROUP BY h.pr_number'''
+            ):
+                if hr['cname']:
+                    hist_creators[str(hr['pr_number'])] = hr['cname']
+            for row in rows:
+                if not row.get('pr_creator_name'):
+                    row['pr_creator_name'] = hist_creators.get(str(row['pr_number']))
         if not any([step,tat,task_owner,storage_location,vertical]):
-            pw=['o.snapshot_id=?',_supply_creator_exclusion_sql('o.'),'NOT EXISTS(SELECT 1 FROM pending_tasks p WHERE p.snapshot_id=o.snapshot_id AND p.pr_number=o.pr_number)']; pa=[s['id']]; pw.append('1=1'+scope_sql(scope,'o')); _append_department_pair_scope(pw,pa,'o.',po_table=True)
+            pw=['o.snapshot_id=?',_fast_creator_exclusion_sql(c, 'o.'),'NOT EXISTS(SELECT 1 FROM pending_tasks p WHERE p.snapshot_id=o.snapshot_id AND p.pr_number=o.pr_number)']; pa=[s['id']]; pw.append('1=1'+scope_sql(scope,'o')); _append_department_pair_scope(pw,pa,'o.',po_table=True)
             for v,col in [(business,'business'),(plant,'plant'),(location,'location'),(sourcing,'sourcing')]: add_filter(pw,pa,v,col,'o.')
             add_creator_filter(pw,pa,pr_creator,'o.',ensure_settings(c))
             add_pr_prefix(pw,pa,pr_prefix,'o.')
@@ -2174,11 +2081,48 @@ def records(q:str='',business:str='',plant:str='',location:str='',sourcing:str='
                 else:
                     pw.append('(o.pr_number LIKE ? OR o.project_id LIKE ? OR o.rfq LIKE ? OR o.pr_creator_name LIKE ? OR o.po_creator LIKE ?)')
                     pa += [f'%{q}%']*5
-            rows += [dict(r) for r in c.execute('''SELECT o.pr_number,MAX(o.project_id) project_id,MAX(o.rfq) rfq,MAX(o.business) business,MAX(o.plant) plant,MAX(o.location) location,
-              GROUP_CONCAT(DISTINCT o.sourcing) sourcing,'PO generated' current_stage,MAX(o.po_creator) task_owners,'Completed' tat_status,0 tat_days,0 total_days,
-              MAX(CASE WHEN TRIM(COALESCE(o.pr_creator_name,'')) NOT IN ('','-') THEN TRIM(o.pr_creator_name) WHEN o.pr_creator='01095091' THEN 'Sagar Gupta' WHEN o.pr_creator='01092322' THEN 'Priyanka K Yengandalwar' END) pr_creator_name,NULL project_owner,MAX(o.pr_value) pr_value,MAX(o.material_group) material_group,MAX(o.description) description,MAX(o.purchasing_group) purchasing_group,MAX(o.pac) pac,MAX(o.pr_document_type) pr_document_type,0 task_rows,NULL storage_location,
-              GROUP_CONCAT(DISTINCT o.po_number) po_numbers,MAX(o.po_date) po_date,GROUP_CONCAT(DISTINCT o.po_creator) po_creators
-              FROM po_records o WHERE '''+' AND '.join(pw)+' GROUP BY o.pr_number',pa)]
+            flat_po_only = c.execute('''SELECT o.pr_number,o.project_id,o.rfq,o.business,o.plant,o.location,
+              o.sourcing,o.po_creator,o.pr_creator_name,o.pr_creator,o.pr_value,o.material_group,o.description,
+              o.purchasing_group,o.pac,o.pr_document_type,o.po_number,o.po_date
+              FROM po_records o WHERE '''+' AND '.join(pw),pa).fetchall()
+            grouped_po = {}
+            for r in flat_po_only:
+                pr = r['pr_number']
+                if not pr:
+                    continue
+                g = grouped_po.get(pr)
+                if g is None:
+                    g = {
+                        'pr_number': pr, 'project_id': r['project_id'], 'rfq': r['rfq'],
+                        'business': r['business'], 'plant': r['plant'], 'location': r['location'],
+                        '_sourcing': [], 'current_stage': 'PO generated', 'task_owners': r['po_creator'],
+                        'tat_status': 'Completed', 'tat_days': 0, 'total_days': 0,
+                        'pr_creator_name': None, 'project_owner': None, 'pr_value': r['pr_value'],
+                        'material_group': r['material_group'], 'description': r['description'],
+                        'purchasing_group': r['purchasing_group'], 'pac': r['pac'],
+                        'pr_document_type': r['pr_document_type'], 'task_rows': 0, 'storage_location': None,
+                        '_po': [], 'po_date': r['po_date'], '_poc': [],
+                    }
+                    grouped_po[pr] = g
+                if r['sourcing'] and r['sourcing'] not in g['_sourcing']:
+                    g['_sourcing'].append(r['sourcing'])
+                if r['po_number'] and r['po_number'] not in g['_po']:
+                    g['_po'].append(r['po_number'])
+                if r['po_creator'] and r['po_creator'] not in g['_poc']:
+                    g['_poc'].append(r['po_creator'])
+                if r['po_date'] and (not g['po_date'] or str(r['po_date']) > str(g['po_date'])):
+                    g['po_date'] = r['po_date']
+                if r['pr_value'] is not None and (g['pr_value'] is None or r['pr_value'] > g['pr_value']):
+                    g['pr_value'] = r['pr_value']
+                cname = str(r['pr_creator_name'] or '').strip()
+                cname = cname if cname not in ('', '-') else ('Sagar Gupta' if r['pr_creator'] == '01095091' else ('Priyanka K Yengandalwar' if r['pr_creator'] == '01092322' else ''))
+                if cname and (not g['pr_creator_name'] or cname > g['pr_creator_name']):
+                    g['pr_creator_name'] = cname
+            for g in grouped_po.values():
+                g['sourcing'] = ','.join(g.pop('_sourcing')) or None
+                g['po_numbers'] = ','.join(g.pop('_po')) or None
+                g['po_creators'] = ','.join(g.pop('_poc')) or None
+                rows.append(g)
         
         for row in rows:
             row['procurement_vertical']=procurement_vertical(row.get('pr_number'))
@@ -2215,8 +2159,9 @@ def pr_detail(pr_number:str):
             po_args)]
 
         history_by_date={}
-        # Two indexed joins replace 2 queries for every retained snapshot.
-        history_where=['pt.pr_number=?']; history_args=[pr_number]
+        cutoff_date = (date.fromisoformat(str(s['report_date'])) - timedelta(days=14)).isoformat()
+        # Two indexed joins bounded to the latest 15 days of snapshot history.
+        history_where=['pt.pr_number=?','sr.report_date>=?']; history_args=[pr_number, cutoff_date]
         _append_department_pair_scope(history_where,history_args,'pt.')
         task_history=c.execute(
             """SELECT sr.report_date, pt.step_name,pt.sourcing,pt.task_owner,
@@ -2225,7 +2170,7 @@ def pr_detail(pr_number:str):
                FROM pending_tasks pt
                JOIN snapshot_runs sr ON sr.id=pt.snapshot_id
                WHERE """+' AND '.join(history_where)+""" ORDER BY sr.report_date""",history_args).fetchall()
-        po_history_where=['po.pr_number=?']; po_history_args=[pr_number]
+        po_history_where=['po.pr_number=?','sr.report_date>=?']; po_history_args=[pr_number, cutoff_date]
         _append_department_pair_scope(po_history_where,po_history_args,'po.',po_table=True)
         po_history=c.execute(
             """SELECT sr.report_date, po.po_number,po.po_date,po.po_creator,
@@ -2239,7 +2184,7 @@ def pr_detail(pr_number:str):
         for row in po_history:
             d=history_by_date.setdefault(row['report_date'],{'report_date':row['report_date'],'tasks':[],'pos':[]})
             d['pos'].append({k:row[k] for k in ('po_number','po_date','po_creator','description')})
-        history=[history_by_date[k] for k in sorted(history_by_date)]
+        history=[history_by_date[k] for k in sorted(history_by_date)[-15:]]
         if not tasks and not pos and not history:
             raise HTTPException(404,'PR not found in available reports')
 
@@ -2406,35 +2351,6 @@ def action_center_movement(business:str='',plant:str='',location:str='',sourcing
         return {'weekly_available':False,'stagnant':[],'stagnant_count':None,
                 'message':f'Movement analysis temporarily unavailable: {exc}'}
 
-
-@app.get('/api/data-quality')
-def data_quality(business:str='',plant:str='',location:str='',sourcing:str='',step:str='',tat:str='',task_owner:str='',pr_creator:str='',storage_location:str='',vertical:str='',pr_prefix:str='supply',scope:str='focus'):
-    
-    with db() as c:
-        _ensure_supply_admin_tables(c)
-        s=latest(c); where=['snapshot_id=?',_supply_creator_exclusion_sql(),"(LOWER(TRIM(COALESCE(step_name,''))) NOT LIKE '1.a verify pr details%' AND LOWER(TRIM(COALESCE(step_name,'')))<>'1a. verify pr details')"]; args=[s['id']]; where.append('1=1'+scope_sql(scope))
-        # Data-quality totals and exception rows must use the same approved
-        # department boundary as PR Search for USER_DEPARTMENT accounts.
-        _append_department_pair_scope(where,args,'')
-        for v,col in [(business,'business'),(plant,'plant'),(location,'location'),(sourcing,'sourcing'),(step,'step_name'),(tat,'tat_status'),(task_owner,'task_owner'),(storage_location,'storage_location')]:
-            add_filter(where,args,v,col)
-        add_pr_prefix(where,args,pr_prefix)
-        w=' AND '.join(where)
-        total=c.execute(f'SELECT COUNT(*) FROM pending_tasks WHERE {w}',args).fetchone()[0]
-        checks=[
-          ('Exception / untracked stages',f"SELECT COUNT(*) FROM pending_tasks WHERE {w} AND (LOWER(TRIM(COALESCE(step_name,''))) IN ('#n/a','arcl') OR TRIM(COALESCE(step_name,''))='')"),
-          ('Unmapped workflow stages',f"SELECT COUNT(*) FROM pending_tasks WHERE {w} AND {vertical_sql()}='Unmapped / Review'"),
-          ('Missing PR creator',f"SELECT COUNT(*) FROM pending_tasks WHERE {w} AND (TRIM(COALESCE(pr_creator_name,''))='' OR pr_creator_name='-')"),
-          ('Missing task owner',f"SELECT COUNT(*) FROM pending_tasks WHERE {w} AND (TRIM(COALESCE(task_owner,''))='' OR task_owner='-')"),
-          ('Missing Storage Location',f"SELECT COUNT(*) FROM pending_tasks WHERE {w} AND (TRIM(COALESCE(storage_location,''))='' OR storage_location IN ('-','NA','N/A'))"),
-          ('Missing TAT status',f"SELECT COUNT(*) FROM pending_tasks WHERE {w} AND (TRIM(COALESCE(tat_status,''))='' OR tat_status='-')"),
-        ]
-        items=[{'label':label,'count':c.execute(sql,args).fetchone()[0]} for label,sql in checks]
-        exceptions=[dict(r) for r in c.execute(f"""SELECT pr_number,step_name,task_owner,storage_location,pr_creator_name,plant,pr_value
-            FROM pending_tasks WHERE {w} AND (LOWER(TRIM(COALESCE(step_name,''))) IN ('#n/a','arcl') OR TRIM(COALESCE(step_name,''))='' OR {vertical_sql()}='Unmapped / Review')
-            ORDER BY COALESCE(pr_value,0) DESC LIMIT 100""",args)]
-        return {'report_date':s['report_date'],'task_rows':total,'checks':items,'exceptions':exceptions,
-                'issue_rows':sum(x['count'] for x in items)}
 
 def _excel_safe(value):
     """Normalize text and prevent report data from becoming spreadsheet formulas."""
@@ -2866,8 +2782,12 @@ def export_xlsx(q:str='',business:str='',plant:str='',location:str='',sourcing:s
         check.close()
     except Exception as exc:
         raise HTTPException(500,f'Excel export validation failed: {exc}')
+    out_name = 'JSW_PR_PO_Search_Results_Formatted.xlsx'
+    if vertical in ('CPT', 'GBS', 'LB') and not task_owner:
+        label = 'COMMERCIAL' if vertical == 'LB' else vertical
+        out_name = f'JSW_{label}_Workload.xlsx'
     return StreamingResponse(iter([payload]),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        headers={'Content-Disposition':'attachment; filename="JSW_PR_PO_Search_Results_Formatted.xlsx"'})
+        headers={'Content-Disposition':f'attachment; filename="{out_name}"'})
 
 @app.get('/api/export.csv')
 def export_csv(q:str='',business:str='',plant:str='',location:str='',sourcing:str='',step:str='',tat:str='',task_owner:str='',pr_creator:str='',storage_location:str='',vertical:str='',sort_by:str='tat_desc',pr_prefix:str='supply',scope:str='focus'):
@@ -2990,7 +2910,7 @@ def verify_database_schema():
     """Check required tables without performing DDL; safe for runtime identities."""
     global _SCHEMA_READY
     required = (
-        'snapshot_runs', 'pending_tasks', 'po_records', 'nfa_denied_cases',
+        'snapshot_runs', 'pending_tasks', 'po_records', 'emergency_cases',
         'dashboard_config', 'app_meta', 'config_audit_log', 'auth_sessions',
         'dashboard_users', 'supply_creator_master', 'department_storage_master',
     )
@@ -3018,6 +2938,7 @@ def verify_database_schema():
 @app.on_event('startup')
 def startup_database_schema():
     # The IT migration runner creates schema. Web startup verifies it without DDL.
+    validate_production_settings()
     if (os.getenv('JSW_ENVIRONMENT', 'local').strip().lower() == 'production' and
             os.getenv('JSW_COOKIE_SECURE', '1').strip().lower() not in {'1', 'true', 'yes', 'on'}):
         raise RuntimeError('Production startup requires JSW_COOKIE_SECURE=1.')
@@ -3105,6 +3026,52 @@ def _ensure_supply_admin_tables(c):
         c.execute("UPDATE dashboard_users SET role='ALL_DEPARTMENT' WHERE UPPER(TRIM(role))='VIEWER'")
         c.execute("UPDATE dashboard_users SET role='USER_DEPARTMENT' WHERE UPPER(TRIM(role))='DEPARTMENT_USER'")
 
+_INACTIVE_CREATOR_CACHE: dict[str, object] = {"rev": None, "excluded_prs": ()}
+
+
+def _fast_creator_exclusion_sql(c, alias='pending_tasks.'):
+    cr, _, dr = _dashboard_cache_revisions()
+    rev_key = (cr, dr)
+    if _INACTIVE_CREATOR_CACHE["rev"] != rev_key:
+        inactive_names = [
+            str(r[0]).strip().lower()
+            for r in c.execute("SELECT creator_name FROM supply_creator_master WHERE status='INACTIVE'").fetchall()
+            if r[0] and str(r[0]).strip()
+        ]
+        excluded: set[str] = set()
+        if inactive_names:
+            ph = ",".join("?" * len(inactive_names))
+            for sql in (
+                f"SELECT DISTINCT pr_number FROM pending_tasks WHERE pr_number IS NOT NULL AND LOWER(TRIM(COALESCE(pr_creator_name,''))) IN ({ph})",
+                f"SELECT DISTINCT pr_number FROM po_records WHERE pr_number IS NOT NULL AND LOWER(TRIM(COALESCE(pr_creator_name,''))) IN ({ph})",
+                f"SELECT DISTINCT pr_number FROM pending_tasks WHERE snapshot_id=(SELECT id FROM snapshot_runs ORDER BY report_date DESC,id DESC LIMIT 1) AND pr_number IS NOT NULL AND LOWER(TRIM(COALESCE(task_owner,''))) IN ({ph})",
+            ):
+                excluded.update(str(r[0]).strip() for r in c.execute(sql, inactive_names).fetchall() if r[0])
+            id_pairs = []
+            if "sagar gupta" in inactive_names:
+                id_pairs.append("01095091")
+            if "priyanka k yengandalwar" in inactive_names:
+                id_pairs.append("01092322")
+            if id_pairs:
+                iph = ",".join("?" * len(id_pairs))
+                for sql in (
+                    f"SELECT DISTINCT pr_number FROM pending_tasks WHERE pr_number IS NOT NULL AND TRIM(COALESCE(pr_creator,'')) IN ({iph})",
+                    f"SELECT DISTINCT pr_number FROM po_records WHERE pr_number IS NOT NULL AND TRIM(COALESCE(pr_creator,'')) IN ({iph})",
+                ):
+                    excluded.update(str(r[0]).strip() for r in c.execute(sql, id_pairs).fetchall() if r[0])
+        _INACTIVE_CREATOR_CACHE["rev"] = rev_key
+        _INACTIVE_CREATOR_CACHE["excluded_prs"] = tuple(sorted(excluded))
+    excluded_prs: tuple[str, ...] = _INACTIVE_CREATOR_CACHE["excluded_prs"]  # type: ignore[assignment]
+    if not excluded_prs:
+        return "1=1"
+    a = alias or "pending_tasks."
+    clauses = []
+    for i in range(0, len(excluded_prs), 500):
+        chunk = ",".join("'" + p.replace("'", "''") + "'" for p in excluded_prs[i : i + 500])
+        clauses.append(f"COALESCE({a}pr_number,'') NOT IN ({chunk})")
+    return "(" + " AND ".join(clauses) + ")"
+
+
 def _supply_creator_exclusion_sql(alias='pending_tasks.'):
     """Exclude PRs when an inactive creator is either the original creator or
     the current workflow task owner.
@@ -3161,6 +3128,9 @@ def _admin_audit(c, action, details):
     user=_AUTH_USER.get() or {}
     ensure_app_meta(c)
     revision=bump_config_revision(c, action, None, details)
+    _REV_CACHE["val"] = None
+    _SETTINGS_CACHE["cfg"] = None
+    _INACTIVE_CREATOR_CACHE["rev"] = None
     return revision
 
 def _refresh_supply_creator_discovery(c, force=False):
@@ -3189,7 +3159,7 @@ def _refresh_supply_creator_discovery(c, force=False):
               ON pt.snapshot_id=po.snapshot_id AND pt.pr_number=po.pr_number
              AND pt.plant=po.plant
             WHERE po.snapshot_id=?
-        ) WHERE plant IN (?,?,?,?,?,?,?)
+        ) AS discovered_creators WHERE plant IN (?,?,?,?,?,?,?)
           AND (pr_number LIKE '160%' OR pr_number LIKE '084%')
           AND creator IS NOT NULL AND creator<>''
           AND LOWER(creator) NOT IN ('-','na','n/a','none','null','nan','not specified','not available')""",

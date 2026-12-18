@@ -1,8 +1,11 @@
 """Central, typed runtime configuration and confirmed JSW plant scope."""
 from __future__ import annotations
+
 import os
 from dataclasses import dataclass
 from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parents[2]
 
 PLANT_GROUPS: dict[str, tuple[str, ...]] = {
     "Dolvi": ("1007", "1020", "1021", "9041", "9042"),
@@ -12,11 +15,19 @@ PLANT_GROUPS: dict[str, tuple[str, ...]] = {
 SUPPLY_PR_PREFIXES: tuple[str, ...] = ("160", "084")
 MISSING_CREATOR_VALUE = "-"
 
+
+def _env_bool(name: str, default: str = "0") -> bool:
+    return os.getenv(name, default).strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(frozen=True)
 class Settings:
-    data_dir: Path
     log_dir: Path
     environment: str
+    database_backend: str
+    auth_provider: str
+    local_test_password: str | None
+    cookie_secure: bool
     ldap_enabled: bool
     ldap_host: str | None
     ldap_port: int
@@ -27,19 +38,63 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        root = Path(os.environ.get("JSW_DATA_DIR", "PO_Database")).expanduser().resolve()
-        log_dir = Path(os.environ.get("JSW_LOG_DIR", str(root.parent / "logs"))).expanduser().resolve()
+        log_dir = Path(os.environ.get("JSW_LOG_DIR", str(BASE_DIR / "logs"))).expanduser().resolve()
+        environment = os.getenv("JSW_ENVIRONMENT", "local").strip().lower()
+        default_auth = "ldap" if environment == "production" else "local"
         return cls(
-            data_dir=root,
             log_dir=log_dir,
-            environment=os.getenv("JSW_ENVIRONMENT", "local").strip().lower(),
-            ldap_enabled=os.getenv("JSW_LDAP_ENABLED", "0").lower() in {"1", "true", "yes", "on"},
+            environment=environment,
+            database_backend=os.getenv("JSW_DATABASE_BACKEND", "sqlserver").strip().lower(),
+            auth_provider=os.getenv("JSW_AUTH_PROVIDER", default_auth).strip().lower(),
+            local_test_password=os.getenv("JSW_LOCAL_TEST_PASSWORD") or None,
+            cookie_secure=_env_bool("JSW_COOKIE_SECURE", "1" if environment == "production" else "0"),
+            ldap_enabled=_env_bool("JSW_LDAP_ENABLED", "0"),
             ldap_host=os.getenv("JSW_LDAP_HOST") or None,
             ldap_port=int(os.getenv("JSW_LDAP_PORT", "636")),
-            ldap_use_ssl=os.getenv("JSW_LDAP_USE_SSL", "1").lower() in {"1", "true", "yes", "on"},
+            ldap_use_ssl=_env_bool("JSW_LDAP_USE_SSL", "1"),
             ldap_domain=os.getenv("JSW_LDAP_DOMAIN", "JSW.IN").strip(),
             ldap_base_dn=os.getenv("JSW_LDAP_BASE_DN", "").strip(),
             ldap_connect_timeout=max(2, int(os.getenv("JSW_LDAP_CONNECT_TIMEOUT", "5"))),
         )
 
+
 settings = Settings.from_env()
+
+
+def validate_production_settings(environ: dict[str, str] | None = None) -> None:
+    """Fail closed when production would start without its required security controls."""
+    values = os.environ if environ is None else environ
+    if values.get("JSW_ENVIRONMENT", "local").strip().lower() != "production":
+        return
+
+    def enabled(name: str) -> bool:
+        return values.get(name, "0").strip().lower() in {"1", "true", "yes", "on"}
+
+    errors: list[str] = []
+    if values.get("JSW_DATABASE_BACKEND", "sqlserver").strip().lower() != "sqlserver":
+        errors.append("JSW_DATABASE_BACKEND must be sqlserver")
+    if values.get("JSW_SQLSERVER_ENCRYPT", "yes").strip().lower() != "yes":
+        errors.append("JSW_SQLSERVER_ENCRYPT must be yes")
+    if values.get("JSW_SQLSERVER_TRUST_CERT", "no").strip().lower() != "no":
+        errors.append("JSW_SQLSERVER_TRUST_CERT must be no in production")
+    sql_auth = values.get("JSW_SQLSERVER_AUTH", "windows").strip().lower()
+    if sql_auth not in {"windows", "sql"}:
+        errors.append("JSW_SQLSERVER_AUTH must be windows or sql")
+    elif sql_auth == "sql":
+        username = values.get("JSW_SQLSERVER_USERNAME", "").strip()
+        if not username or not values.get("JSW_SQLSERVER_PASSWORD", ""):
+            errors.append("Production SQL authentication requires a provisioned runtime identity")
+        if username.casefold() == "sa":
+            errors.append("The SQL Server sa account cannot be used by the production application")
+    if values.get("JSW_AUTH_PROVIDER", "ldap").strip().lower() != "ldap":
+        errors.append("JSW_AUTH_PROVIDER must be ldap in production")
+    if not enabled("JSW_LDAP_ENABLED"):
+        errors.append("JSW_LDAP_ENABLED must be enabled in production")
+    if not values.get("JSW_LDAP_HOST", "").strip():
+        errors.append("JSW_LDAP_HOST is required in production")
+    if values.get("JSW_LDAP_PORT", "636").strip() != "636" or not enabled("JSW_LDAP_USE_SSL"):
+        errors.append("Production directory authentication requires LDAPS on port 636")
+    if not enabled("JSW_COOKIE_SECURE"):
+        errors.append("JSW_COOKIE_SECURE must be enabled in production")
+    if errors:
+        raise RuntimeError("Invalid production configuration: " + "; ".join(errors) + ".")

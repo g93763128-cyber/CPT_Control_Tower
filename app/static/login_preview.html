@@ -67,14 +67,14 @@ h1{position:relative;margin:0;color:#082f72;font-size:clamp(30px,2.5vw,40px);lin
   <div class="login-card">
    <h1>Sign In</h1>
    <p class="subtitle">Access the PR-to-PO Control Tower</p>
-   <div class="ad-band"><span class="windows">▦</span><span>Sign in with your <strong>JSW AD email ID and System / AD password</strong></span></div>
+   <div class="ad-band" id="ldapBanner" hidden><span class="windows">▦</span><span>Sign in with your <strong>JSW AD email ID and System / AD password</strong></span></div>
    <form id="jswLoginForm">
     <div class="field">
-     <label for="username">JSW AD Email ID</label>
-     <div class="input-wrap"><input id="username" name="username" autocomplete="username" type="email" inputmode="email" placeholder="Enter your JSW email address" required></div>
+     <label for="username" id="usernameLabel">Email ID</label>
+     <div class="input-wrap"><input id="username" name="username" autocomplete="username" type="email" inputmode="email" placeholder="Enter your registered email address" required></div>
     </div>
     <div class="field">
-     <label for="password">System / AD Password</label>
+     <label for="password" id="passwordLabel">Password</label>
      <div class="input-wrap">
       <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter your Password" required>
       <button class="toggle" id="togglePassword" type="button" aria-label="Show password" title="Show password">◉</button>

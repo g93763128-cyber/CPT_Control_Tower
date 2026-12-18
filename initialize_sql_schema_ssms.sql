@@ -1,6 +1,5 @@
 /*
-  JSW PR-to-PO Control Tower - SQL Server baseline schema
-  Generated from this repository's v0001 baseline definitions.
+  JSW PR-to-PO Control Tower - SQL Server finalized schema (v0001-v0005)
   Review target database and take the normal backup before execution.
   Intended for a fresh/empty CPTControlTower database.
   Does not create the database and does not import report rows.
@@ -89,14 +88,31 @@ BEGIN TRY
         pr_document_type NVARCHAR(450) NULL
     );
 
-    IF OBJECT_ID(N'dbo.nfa_denied_cases', N'U') IS NULL
-    CREATE TABLE dbo.nfa_denied_cases (
+    IF OBJECT_ID(N'dbo.emergency_cases', N'U') IS NULL
+    CREATE TABLE dbo.emergency_cases (
         id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
-        snapshot_id BIGINT NOT NULL,
-        pr_number NVARCHAR(64) NULL, project_id NVARCHAR(450) NULL,
-        status NVARCHAR(450) NULL, task_name NVARCHAR(450) NULL,
-        task_owner NVARCHAR(450) NULL, pr_value FLOAT NULL,
-        po_number NVARCHAR(450) NULL, raw_json NVARCHAR(MAX) NULL
+        s_no BIGINT NULL,
+        tracking_number NVARCHAR(64) NULL,
+        pr_number NVARCHAR(64) NULL,
+        pr_creator_name NVARCHAR(450) NULL,
+        pr_date NVARCHAR(64) NULL,
+        pr_release_date NVARCHAR(64) NULL,
+        requisitioner_name NVARCHAR(450) NULL,
+        storage_location NVARCHAR(450) NULL,
+        department NVARCHAR(450) NULL,
+        material NVARCHAR(64) NULL,
+        material_description NVARCHAR(MAX) NULL,
+        pr_qty FLOAT NULL,
+        total_pr_value FLOAT NULL,
+        po_number NVARCHAR(64) NULL,
+        po_status NVARCHAR(450) NULL,
+        po_date NVARCHAR(64) NULL,
+        vendor NVARCHAR(64) NULL,
+        vendor_name NVARCHAR(450) NULL,
+        plant NVARCHAR(64) NULL,
+        purchase_group NVARCHAR(64) NULL,
+        current_status NVARCHAR(450) NULL,
+        updated_at NVARCHAR(64) NULL
     );
 
     IF OBJECT_ID(N'dbo.department_storage_master', N'U') IS NULL
@@ -193,6 +209,16 @@ BEGIN TRY
         CREATE INDEX idx_pending_snapshot_stage ON dbo.pending_tasks(snapshot_id,step_name);
     IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.po_records') AND name=N'idx_po_snapshot_creator')
         CREATE INDEX idx_po_snapshot_creator ON dbo.po_records(snapshot_id,pr_creator_name);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.pending_tasks') AND name=N'idx_pending_snapshot_biz_plant')
+        CREATE INDEX idx_pending_snapshot_biz_plant ON dbo.pending_tasks(snapshot_id,business,plant);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.po_records') AND name=N'idx_po_snapshot_biz_pr')
+        CREATE INDEX idx_po_snapshot_biz_pr ON dbo.po_records(snapshot_id,business,pr_number);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.emergency_cases') AND name=N'idx_emergency_pr')
+        CREATE INDEX idx_emergency_pr ON dbo.emergency_cases(pr_number);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.emergency_cases') AND name=N'idx_emergency_dept')
+        CREATE INDEX idx_emergency_dept ON dbo.emergency_cases(department);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.emergency_cases') AND name=N'idx_emergency_status')
+        CREATE INDEX idx_emergency_status ON dbo.emergency_cases(current_status);
     IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.department_storage_master') AND name=N'idx_department_storage_department')
         CREATE INDEX idx_department_storage_department ON dbo.department_storage_master(department);
     IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.department_storage_master') AND name=N'idx_department_storage_code')
@@ -213,7 +239,7 @@ BEGIN TRY
         INSERT INTO dbo.dashboard_config(config_key,config_value) VALUES(N'supply_defaults',N'{"vertical":"supply","business":["JSW Steel Ltd.","JSW Green Steel Ltd."],"locations":["Dolvi","Salav","Anjar Gujrat"],"plants":["1007","1020","1021","9041","9042","1029","1811"],"plant_groups":{"Dolvi":["1007","1020","1021","9041","9042"],"Anjar Gujrat":["1029"],"Salav":["1811"]},"plant_defaults_configured":true,"missing_creator_policy":"preserve_dash_and_classify_by_current_workflow_task","creators":["Gourav Kulaste","Gunasree Addanki","Hiranmayi Toutam","Kunwar Adhiraj Singh","Mahesh V Todkar","Priyanka K Yengandalwar","Roydane Viegas","Sayali Temkar","Tejas Narsale","Vandhana Karri","Yuti Rajurkar","Vivek Sawant","Pooja Patil","Sagar Gupta"]}');
 
     IF NOT EXISTS (SELECT 1 FROM dbo.dashboard_config WHERE config_key=N'department_mapping')
-        INSERT INTO dbo.dashboard_config(config_key,config_value) VALUES(N'department_mapping',N'{"mapping_version":"plant1007-final-20261202-v1","assignments":{"CSSMS2MECH":"SMS 2","CSBFMECH":"BF 1","CSSMS2EA":"SMS 2","CSPELLET2EA":"Pellet Plant 2","CSGSHRD":"HR","CSHSM2MECH":"HSM 2","CSBF2ELECTRICL":"BF 2","CSOXEA":"Oxygen","CSCOKE2ELECT":"Coke Oven 2","CSBF2MECHANICL":"BF  2","CENTRALIZEDEA":"CEMD","CSHSM2ELEC":"HSM 2","CSMRSS":"MRSS","CSHSMINST":"CSP Mill","PELLETELECTRICL":"Pellet Plant 1","REFSTOREBAY1":"Store","CSCOKE2MECH":"Coke Oven 2","COKEMECHANICAL":"Coke Oven 1","CSRMHSEA":"RMHS","RHMSELECTRICAL":"RMHS","RMHSELECTRICAL":"RMHS","RMHSMECHANICAL":"RMHS","CSMILMECH":"CSP Mill","PELLETMECHNICAL":"Pellet Plant 1","CSMILEA":"CSP Mill","CSSMSMECH":"SMS 1","CSCEMD":"CEMD","CSPELLET2MECH":"Pellet Plant 2","CSLCP567EA":"LCP 567","CSSP2ELECAUTM":"Sinter Plant 2","CSMILLLAB":"CSP Mill","CSBRMMECHMAINT":"Bar Mill","CSSINTEA":"Sinter Plant 1","CSUTILITY":"Utility","CSBRMELECINST":"Bar Mill","CSRMHSMECH":"RMHS","CSBFINST":"BF 1","CSENERGYMGMNT":"EMD","CSCASTMECH":"CSP Caster","CSLCPEA":"LCP 1-4","CSSMS2CASTMSS":"SMS 2","CSPPEA":"Pellet Plant 1","CSBFELT":"BF 1","CSSIPMECH":"SIP","CSCRANEELECP2":"Crane Maintenance","CSPPMECH":"PP 1","CSSIPINST":"SIP","CSCASTEA":"CSP Caster","CSCRS":"CRS","CSSTORESDEPT":"Store","CSHSM2OPER":"HSM 2","CSSIPEA":"SIP","CSARS":"ARS","COKECK1MECHANI":"Coke Oven 1","CSSINTMECH":"Sinter Plant 1","CSBCMECHMAINT":"Billet Caster","CSBFLAB":"LAB","CSCRANMECH":"Crane Maintenance","CSSP2MECHMAINT":"Sinter Plant 2","CSBRMOPERATION":"Bar Mill","CSCOKE2LAB":"Coke Oven 2","CSCRANEMECHP2":"Crane Maintenance","CSTLRS":"Loco Track","CSLCP567MECH":"LCP 567","CSROLLSHOP":"SMS 1","CSBCELECINST":"Billet Caster","CSLCPMECH":"LCP 1-4","CSSMS2OPR":"SMS 2","CSUTILITYPH2":"Utility Oven 2","CSCMEA":"Utility","CSMSEG":"CSP Mill","CSBF2OPERATION":"BF 2","CSCMD":"CMMD","COKEELECTIRCAL":"Coke Oven 1","CSCMMD":"CMMD","CSRAILYARD":"Loco Track","CSSMSOPR":"SMS 1","CSBFOPR":"BF 1","CSBRMROLLSHOP":"Bar Mill","LAB":"LAB","CSFIRESAFETY":"Safety","CSCDQ1ELECT":"Coke Oven 1","CSMILOPR":"CSP Mill","CSCASTOPR":"CSP Caster","ENVRNMENTLAB":"LAB","CSCOKE2OPRN":"Coke Oven 2","CSTUNNELFURN":"CSM Mill","PELLETP1MECHN":"Pellet Plant 1","CSIT":"IT","PELLETOPERATION":"Pellet Plant 1","COKEOPERATION":"Coke Oven 1","CSSIPOPR":"SIP","SUBPELLET2OPRN":"Pellet Plant 2","CSLCP567OPRN":"LCP 567","CSPELLET2OPRN":"Pellet Plant 2","SUBHORTI":"Horticulture","CSUTILTYELEP2":"Utility","CSBCOPERATION":"Billet Caster","CSSP2OPERATION":"Sinter Plant 2","CSSECURITY":"Security","CSLCPOPR":"LCP 1-4","CSSINTOPR":"Sinter Plant 1","CSHORTICULTURE":"Horticulture","CSLFMECH":"SMS 1","CSSMSEA":"SMS 1","CSRMHSOPR":"RMHS","OXYGENLIQGAS":"Oxygen","SUBBFELTINST":"BF 1","SUBBOF3ELEC":"BOF 3","SUBSMSEA":"SMS 1","SUBSTRHSM2ELEC":"HSM 2","RMHS ELECTRICAL":"RMHS","RMHS MECHANICAL":"RMHS","COKE MECHANICAL":"Coke Oven 1"},"unmapped":["BF3PROJECT","CONVEYORMAINT","CSCBPOPRATION","CSCTL","CSDRAWING","CSMPPGCICJSW","DONOTUSE","HOSEBANK","JSWPROJECTSTR","NA","SCRAPYARDGEN","SITEUNLOADMATL","SUBAGGLOCAPEX","SUBSTRELECCPP4","SUBSTRMECHCPP4"]}');
+        INSERT INTO dbo.dashboard_config(config_key,config_value) VALUES(N'department_mapping',N'{"mapping_version":"plant1007-final-20261202-v1","assignments":{"CSSMS2MECH":"SMS 2","CSBFMECH":"BF 1","CSSMS2EA":"SMS 2","CSPELLET2EA":"Pellet Plant 2","CSGSHRD":"HR","CSHSM2MECH":"HSM 2","CSBF2ELECTRICL":"BF 2","CSOXEA":"Oxygen","CSCOKE2ELECT":"Coke Oven 2","CSBF2MECHANICL":"BF  2","CENTRALIZEDEA":"CEMD","CSHSM2ELEC":"HSM 2","CSMRSS":"MRSS","CSHSMINST":"SMS 1","PELLETELECTRICL":"Pellet Plant 1","REFSTOREBAY1":"Store","CSCOKE2MECH":"Coke Oven 2","COKEMECHANICAL":"Coke Oven 1","CSRMHSEA":"RMHS","RHMSELECTRICAL":"RMHS","RMHSELECTRICAL":"RMHS","RMHSMECHANICAL":"RMHS","CSMILMECH":"CSP Mill","PELLETMECHNICAL":"Pellet Plant 1","CSMILEA":"CSP Mill","CSSMSMECH":"SMS 1","CSCEMD":"CEMD","CSPELLET2MECH":"Pellet Plant 2","CSLCP567EA":"LCP 567","CSSP2ELECAUTM":"Sinter Plant 2","CSMILLLAB":"CSP Mill","CSBRMMECHMAINT":"Bar Mill","CSSINTEA":"Sinter Plant 1","CSUTILITY":"Utility","CSBRMELECINST":"Bar Mill","CSRMHSMECH":"RMHS","CSBFINST":"BF 1","CSENERGYMGMNT":"EMD","CSCASTMECH":"CSP Caster","CSLCPEA":"LCP 1-4","CSSMS2CASTMSS":"SMS 2","CSPPEA":"Pellet Plant 1","CSBFELT":"BF 1","CSSIPMECH":"SIP","CSCRANEELECP2":"Crane Maintenance","CSPPMECH":"PP 1","CSSIPINST":"SIP","CSCASTEA":"CSP Caster","CSCRS":"CRS","CSSTORESDEPT":"Store","CSHSM2OPER":"HSM 2","CSSIPEA":"SIP","CSARS":"ARS","COKECK1MECHANI":"Coke Oven 1","CSSINTMECH":"Sinter Plant 1","CSBCMECHMAINT":"Billet Caster","CSBFLAB":"LAB","CSCRANMECH":"Crane Maintenance","CSSP2MECHMAINT":"Sinter Plant 2","CSBRMOPERATION":"Bar Mill","CSCOKE2LAB":"Coke Oven 2","CSCRANEMECHP2":"Crane Maintenance","CSTLRS":"Loco Track","CSLCP567MECH":"LCP 567","CSROLLSHOP":"SMS 1","CSBCELECINST":"Billet Caster","CSLCPMECH":"LCP 1-4","CSSMS2OPR":"SMS 2","CSUTILITYPH2":"Utility Oven 2","CSCMEA":"Utility","CSMSEG":"CSP Mill","CSBF2OPERATION":"BF 2","CSCMD":"CMMD","COKEELECTIRCAL":"Coke Oven 1","CSCMMD":"CMMD","CSRAILYARD":"Loco Track","CSSMSOPR":"SMS 1","CSBFOPR":"BF 1","CSBRMROLLSHOP":"Bar Mill","LAB":"LAB","CSFIRESAFETY":"Safety","CSCDQ1ELECT":"Coke Oven 1","CSMILOPR":"CSP Mill","CSCASTOPR":"CSP Caster","ENVRNMENTLAB":"LAB","CSCOKE2OPRN":"Coke Oven 2","CSTUNNELFURN":"CSM Mill","PELLETP1MECHN":"Pellet Plant 1","CSIT":"IT","PELLETOPERATION":"Pellet Plant 1","COKEOPERATION":"Coke Oven 1","CSSIPOPR":"SIP","SUBPELLET2OPRN":"Pellet Plant 2","CSLCP567OPRN":"LCP 567","CSPELLET2OPRN":"Pellet Plant 2","SUBHORTI":"Horticulture","CSUTILTYELEP2":"Utility","CSBCOPERATION":"Billet Caster","CSSP2OPERATION":"Sinter Plant 2","CSSECURITY":"Security","CSLCPOPR":"LCP 1-4","CSSINTOPR":"Sinter Plant 1","CSHORTICULTURE":"Horticulture","CSLFMECH":"SMS 1","CSSMSEA":"SMS 1","CSRMHSOPR":"RMHS","OXYGENLIQGAS":"Oxygen","SUBBFELTINST":"BF 1","SUBBOF3ELEC":"BOF 3","SUBSMSEA":"SMS 1","SUBSTRHSM2ELEC":"HSM 2","RMHS ELECTRICAL":"RMHS","RMHS MECHANICAL":"RMHS","COKE MECHANICAL":"Coke Oven 1"},"unmapped":["BF3PROJECT","CONVEYORMAINT","CSCBPOPRATION","CSCTL","CSDRAWING","CSMPPGCICJSW","DONOTUSE","HOSEBANK","JSWPROJECTSTR","NA","SCRAPYARDGEN","SITEUNLOADMATL","SUBAGGLOCAPEX","SUBSTRELECCPP4","SUBSTRMECHCPP4"]}');
 
     IF NOT EXISTS (SELECT 1 FROM dbo.dashboard_config WHERE config_key=N'department_master_version')
         INSERT INTO dbo.dashboard_config(config_key,config_value) VALUES(N'department_master_version',N'"jsw-supply-department-master-2026-12-12-v1"');
@@ -264,7 +290,7 @@ BEGIN TRY
         (N'1007', N'1281', N'CS-SMS-E&A', N'SMS 1', N'Dolvi', 1, N'Confirmed', N'jsw-supply-department-master-2026-12-12-v1'),
         (N'1007', N'1282', N'CS-SMS-MECH', N'SMS 1', N'Dolvi', 156, N'Confirmed', N'jsw-supply-department-master-2026-12-12-v1'),
         (N'1007', N'1283', N'CS-SMS-OPR', N'SMS 1', N'Dolvi', 39, N'Confirmed', N'jsw-supply-department-master-2026-12-12-v1'),
-        (N'1007', N'1284', N'CS-HSM-INST', N'CSP Mill', N'Dolvi', 199, N'Confirmed', N'jsw-supply-department-master-2026-12-12-v1'),
+        (N'1007', N'1284', N'CS-HSM-INST', N'SMS 1', N'Dolvi', 199, N'Confirmed', N'jsw-supply-department-master-2026-12-12-v1'),
         (N'1007', N'1285', N'CS-LF-MECH', N'SMS 1', N'Dolvi', 2, N'Confirmed', N'jsw-supply-department-master-2026-12-12-v1'),
         (N'1007', N'1291', N'CS-ROLL-SHOP', N'CSM Mill', N'Dolvi', 42, N'Confirmed', N'jsw-supply-department-master-2026-12-12-v1'),
         (N'1007', N'1292', N'CS-UTILITY', N'Central Utility', N'Dolvi', 99, N'Confirmed', N'jsw-supply-department-master-2026-12-12-v1'),
@@ -385,9 +411,25 @@ BEGIN TRY
         INSERT INTO dbo.schema_migrations(version,name,checksum,applied_at,duration_ms)
         VALUES(1,N'baseline_existing_control_tower_schema',N'8d3ea7070f023556e09f55ca0fb1ad0fa7a2c5dca4190d51b171076e89d6ee56',
                CONVERT(NVARCHAR(33), SYSUTCDATETIME(), 127),0);
+    IF NOT EXISTS (SELECT 1 FROM dbo.schema_migrations WHERE version=2)
+        INSERT INTO dbo.schema_migrations(version,name,checksum,applied_at,duration_ms)
+        VALUES(2,N'add_supply_dashboard_composite_indexes',N'5374af873f32e0f0c452e723b5adda97bcee23022caac7ab651198b52bfca9ff',
+               CONVERT(NVARCHAR(33), SYSUTCDATETIME(), 127),0);
+    IF NOT EXISTS (SELECT 1 FROM dbo.schema_migrations WHERE version=3)
+        INSERT INTO dbo.schema_migrations(version,name,checksum,applied_at,duration_ms)
+        VALUES(3,N'fix_cs_hsm_inst_department_to_sms1',N'3fbd56a56a8d71349796418e448c564cfbd107729e0c391a24d8271ecb06db54',
+               CONVERT(NVARCHAR(33), SYSUTCDATETIME(), 127),0);
+    IF NOT EXISTS (SELECT 1 FROM dbo.schema_migrations WHERE version=4)
+        INSERT INTO dbo.schema_migrations(version,name,checksum,applied_at,duration_ms)
+        VALUES(4,N'drop_unused_nfa_denied_cases_table',N'22ce641aed07d15acc3f7dab4895ad66e6940c2fd9b743d95abbc473cdbc9c0c',
+               CONVERT(NVARCHAR(33), SYSUTCDATETIME(), 127),0);
+    IF NOT EXISTS (SELECT 1 FROM dbo.schema_migrations WHERE version=5)
+        INSERT INTO dbo.schema_migrations(version,name,checksum,applied_at,duration_ms)
+        VALUES(5,N'add_emergency_cases_table',N'47af04e226abcd45502b55678b93a7898645129294eac885a94296e50d646b6a',
+               CONVERT(NVARCHAR(33), SYSUTCDATETIME(), 127),0);
 
     COMMIT TRANSACTION;
-    PRINT N'JSW Control Tower baseline schema initialized in CPTControlTower.';
+    PRINT N'JSW Control Tower finalized schema (v5) initialized in CPTControlTower.';
     PRINT N'Verify dbo.schema_migrations and the eleven application tables before starting the dashboard.';
 END TRY
 BEGIN CATCH

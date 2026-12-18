@@ -59,7 +59,7 @@ function plantLocationBars(el,items){
  }).join('');
 }
 
-function bars(el,items){if(!items?.length){el.innerHTML='<div class="empty">No matching records</div>';return}let max=Math.max(...items.map(x=>x.value),1);el.innerHTML=items.map(x=>{let selected=el.id==='storageBars'&&[...$('storage_locationOptions').querySelectorAll('input:checked')].some(i=>i.value===x.label);const displayLabel=(el.id==='verticalBars'&&x.label==='LB')?'COMMERCIAL':(x.label||'Unspecified');return `<div class="barrow ${el.id==='stageBars'?'stage-barrow':''} ${selected?'is-selected':''}" ${el.id==='storageBars'?`data-dashboard-action="storage" data-dashboard-value="${esc(x.label)}" title="Toggle ${esc(x.label)}"`:el.id==='creatorBars'?`data-dashboard-action="creator" data-dashboard-value="${esc(x.label)}" title="Filter by creator ${esc(x.label)}"`:''}><div class="barlabel" title="${esc(displayLabel)}">${esc(displayLabel)}</div>${el.id==='stageBars'?`<span class="stage-vertical-tag ${['CPT','GBS','LB'].includes(x.vertical)?'mapped':'unmapped'}">${esc(x.vertical==='LB'?'COMMERCIAL':(x.vertical||'Unmapped / Review'))}</span>`:''}<div class="track"><div class="fill" style="width:${Math.max(1,x.value/max*100)}%"></div></div><div class="barvalue">${fmt(x.value)}</div></div>`}).join('')}
+function bars(el,items){if(!items?.length){el.innerHTML='<div class="empty">No matching records</div>';return}let max=Math.max(...items.map(x=>x.value),1);el.innerHTML=items.map(x=>{let selected=(el.id==='storageBars'&&[...$('storage_locationOptions').querySelectorAll('input:checked')].some(i=>i.value===x.label))||(el.id==='creatorBars'&&selectedCreatorForReport&&selectedCreatorForReport===x.label);const displayLabel=(el.id==='verticalBars'&&x.label==='LB')?'COMMERCIAL':(x.label||'Unspecified');return `<div class="barrow ${el.id==='stageBars'?'stage-barrow':''} ${selected?'is-selected':''}" ${el.id==='storageBars'?`data-dashboard-action="storage" data-dashboard-value="${esc(x.label)}" title="Toggle ${esc(x.label)}"`:el.id==='creatorBars'?`data-dashboard-action="creator" data-dashboard-value="${esc(x.label)}" title="Filter by creator ${esc(x.label)}"`:''}><div class="barlabel" title="${esc(displayLabel)}">${esc(displayLabel)}</div>${el.id==='stageBars'?`<span class="stage-vertical-tag ${['CPT','GBS','LB'].includes(x.vertical)?'mapped':'unmapped'}">${esc(x.vertical==='LB'?'COMMERCIAL':(x.vertical||'Unmapped / Review'))}</span>`:''}<div class="track"><div class="fill" style="width:${Math.max(1,x.value/max*100)}%"></div></div><div class="barvalue">${fmt(x.value)}</div></div>`}).join('')}
 
 function departmentBars(el,items){
  if(!items?.length){el.innerHTML='<div class="empty">No matching department records</div>';return}
@@ -111,7 +111,7 @@ async function applyDepartmentStorageSelection(){
  const btn=$('applyDepartmentStorageSelection');if(btn){btn.disabled=true;btn.textContent='Applying…';}
  const selectedLocations=selected('storage_location');
  const hint=$('filterSelectionHint');if(hint)hint.textContent=selectedLocations.length?`Applying ${selectedLocations.length} selected storage location(s) to all dashboard KPIs, charts and action lists…`:'Showing all departments across the selected Supply scope…';
- try{await Promise.all([refresh(),compare(false)]);const label=selectedLocations.length?`${selectedLocations.length} storage location(s) selected`:'All departments';if(hint)hint.textContent=`${label} applied to dashboard, charts, Priority Action Center and PR lists.`;const scope=$('priorityScopeLabel');if(scope)scope.textContent=label;}catch(e){console.error('Department filter apply failed',e);if(hint)hint.textContent='Department filter could not be applied: '+e.message;}finally{if(btn){btn.disabled=false;btn.textContent='View selected PRs';}}
+ try{await refresh();compare(false);const label=selectedLocations.length?`${selectedLocations.length} storage location(s) selected`:'All departments';if(hint)hint.textContent=`${label} applied to dashboard, charts, Priority Action Center and PR lists.`;const scope=$('priorityScopeLabel');if(scope)scope.textContent=label;}catch(e){console.error('Department filter apply failed',e);if(hint)hint.textContent='Department filter could not be applied: '+e.message;}finally{if(btn){btn.disabled=false;btn.textContent='View selected PRs';}}
 }
 async function getMetaWhenReady(){
  return get('/api/meta');
@@ -289,22 +289,8 @@ async function loadActionCenter(){
   $('stagnantRows').innerHTML=m.stagnant?.length?m.stagnant.slice(0,15).map(x=>`<tr><td><span class="link" data-pr-number="${esc(x.pr_number)}">${esc(x.pr_number)}</span></td><td><strong class="creator-name">${esc(x.pr_creator_name||'Not available')}</strong></td><td>${money(x.pr_value)}</td><td>${esc(x.current_verticals||x.last_verticals)}</td><td>${esc(x.last_stage)}</td><td>${esc(x.current_stage)}</td><td>${esc(x.storage_location||x.current_storage_locations)}</td></tr>`).join(''):`<tr><td colspan="7" class="empty">${esc(m.message||'No stagnant PRs found for this comparison')}</td></tr>`;
  }).catch(e=>{$('stagnantCount').textContent='Movement analysis unavailable';$('stagnantRows').innerHTML='<tr><td colspan="7" class="empty">Movement analysis failed. Your existing dashboard data is unchanged; retry the comparison.</td></tr>';console.error(e)});
 }
-async function loadQuality(){
- const summary=$('qualitySummary'),rows=$('qualityRows');
- if(!summary||!rows)return;
- try{
-  let p=filters();let d=await get('/api/data-quality?'+p.toString());
-  bars(summary,(d.checks||[]).map(x=>({label:x.label,value:x.count})));
-  rows.innerHTML=(d.exceptions||[]).length?d.exceptions.slice(0,12).map(x=>`<tr><td><span class="link" data-pr-number="${esc(x.pr_number)}">${esc(x.pr_number)}</span></td><td>${esc(x.step_name)}</td><td>${esc(x.task_owner)}</td><td>${esc(x.storage_location)}</td></tr>`).join(''):'<tr><td colspan="4" class="empty">No data-quality exceptions in your authorized department scope</td></tr>';
-  const note=$('qualityScopeNote');if(note)note.textContent=`${fmt(d.task_rows||0)} task rows checked · ${fmt(d.issue_rows||0)} issue counts · ${d.report_date||'Latest report'}`;
- }catch(error){
-  summary.innerHTML='<div class="empty">Data quality report is temporarily unavailable. Please refresh.</div>';
-  rows.innerHTML='<tr><td colspan="4" class="empty">Unable to load data-quality exceptions.</td></tr>';
-  console.error('Data quality report:',error);
- }
-}
 
-async function refresh(){let p=filters(),s=await get('/api/summary?'+p);for(let [id,key] of Object.entries({pending:'pending_prs',value:'pending_value',po:'po_created_all_history',outtat:'out_of_tat_tasks',within:'within_tat_tasks',naUnmapped:'na_unmapped_prs'}))$(id).textContent=id==='value'?money(s[key]):fmt(s[key]);$('naValue').textContent=money(s.na_unmapped_value||0);const vmap=Object.fromEntries((s.vertical_tasks||[]).map(x=>[String(x.label||'').toUpperCase(),x.value]));$('kpiCpt').textContent=fmt(vmap.CPT||0);$('kpiGbs').textContent=fmt(vmap.GBS||0);$('kpiCommercial').textContent=fmt(vmap.LB||0);$('verticalPoRows').innerHTML=(s.vertical_workload||[]).map(x=>`<div class="vertical-summary-tile"><span>${esc(x.vertical==='LB'?'COMMERCIAL':x.vertical)}</span><b>${fmt(x.pending_prs)}</b><small>pending PRs</small></div>`).join('');$('verticalPoRows').querySelectorAll('table,.tablewrap').forEach(x=>x.remove());plantLocationBars($('plantBars'),s.plant_prs);departmentBars($('storageBars'),s.department_prs||[]);bars($('verticalBars'),s.vertical_tasks);bars($('stageBars'),s.stage_tasks);bars($('tatBars'),s.tat_distribution);bars($('creatorBars'),s.creator_prs||[]);$('conversionRate').textContent=((s.po_created_prs/Math.max(1,s.po_created_prs+s.po_pending_prs))*100).toFixed(1)+'%';$('conversionPending').textContent=fmt(s.po_pending_prs);$('conversionRows').innerHTML=(s.vertical_workload||[]).map(x=>`<tr><td><b>${esc(x.vertical==='LB'?'COMMERCIAL':x.vertical)}</b></td><td>${fmt(x.pending_prs)}</td></tr>`).join('');await Promise.all([loadActionCenter(),loadVerticalOwners(),loadQuality()]);$('oldestRows').innerHTML=s.oldest_prs.map(x=>`<tr><td><span class="link" data-pr-number="${esc(x.pr_number)}">${esc(x.pr_number)}</span></td><td><strong class="creator-name">${esc(x.pr_creator_name||'Not available')}</strong></td><td>${fmt(x.tat_days)}</td><td>${esc(x.plant)}</td><td>${esc(x.sourcing)}</td><td>${esc(x.step_name)}</td><td>${esc(x.task_owner)}</td></tr>`).join('');await loadRecords()}
+async function refresh(){let p=filters(),s=await get('/api/summary?'+p);for(let [id,key] of Object.entries({pending:'pending_prs',value:'pending_value',po:'po_created_all_history',outtat:'out_of_tat_tasks',within:'within_tat_tasks',naUnmapped:'na_unmapped_prs'}))$(id).textContent=id==='value'?money(s[key]):fmt(s[key]);$('naValue').textContent=money(s.na_unmapped_value||0);const vmap=Object.fromEntries((s.vertical_tasks||[]).map(x=>[String(x.label||'').toUpperCase(),x.value]));$('kpiCpt').textContent=fmt(vmap.CPT||0);$('kpiGbs').textContent=fmt(vmap.GBS||0);$('kpiCommercial').textContent=fmt(vmap.LB||0);$('verticalPoRows').innerHTML=(s.vertical_workload||[]).map(x=>`<div class="vertical-summary-tile"><span>${esc(x.vertical==='LB'?'COMMERCIAL':x.vertical)}</span><b>${fmt(x.pending_prs)}</b><small>pending PRs</small></div>`).join('');$('verticalPoRows').querySelectorAll('table,.tablewrap').forEach(x=>x.remove());plantLocationBars($('plantBars'),s.plant_prs);departmentBars($('storageBars'),s.department_prs||[]);bars($('verticalBars'),s.vertical_tasks);bars($('stageBars'),s.stage_tasks);bars($('tatBars'),s.tat_distribution);bars($('creatorBars'),s.creator_prs||[]);$('conversionRate').textContent=((s.po_created_prs/Math.max(1,s.po_created_prs+s.po_pending_prs))*100).toFixed(1)+'%';$('conversionPending').textContent=fmt(s.po_pending_prs);$('conversionRows').innerHTML=(s.vertical_workload||[]).map(x=>`<tr><td><b>${esc(x.vertical==='LB'?'COMMERCIAL':x.vertical)}</b></td><td>${fmt(x.pending_prs)}</td></tr>`).join('');await Promise.all([loadActionCenter(),loadVerticalOwners()]);$('oldestRows').innerHTML=s.oldest_prs.map(x=>`<tr><td><span class="link" data-pr-number="${esc(x.pr_number)}">${esc(x.pr_number)}</span></td><td><strong class="creator-name">${esc(x.pr_creator_name||'Not available')}</strong></td><td>${fmt(x.tat_days)}</td><td>${esc(x.plant)}</td><td>${esc(x.sourcing)}</td><td>${esc(x.step_name)}</td><td>${esc(x.task_owner)}</td></tr>`).join('');await loadRecords()}
 async function loadVerticalOwners(){
  // Remove the obsolete creator-workload panel from older cached page fragments.
  document.querySelectorAll('#ownership *').forEach(el=>{if(el.children.length===0 && /Supply PR Creator workload/i.test(el.textContent||'')){const panel=el.closest('.panel,section');if(panel && panel!==document.getElementById('ownership'))panel.remove();}});
@@ -328,8 +314,53 @@ async function loadVerticalOwners(){
  $('ownerReconcileNote').textContent=gap?`${fmt(mapped)} PRs assigned to CPT / GBS / LB · ${fmt(gap)} PRs need workflow-stage mapping review · ${fmt(d.pending_prs)} total pending PRs.`:`CPT + GBS + LB = ${fmt(mapped)} distinct PRs · reconciled to the overall Pending PR total.`;
 
 }
-let selectedCreatorForReport='';
-function filterCreator(alias){selectedCreatorForReport=alias;$('creatorReportSelection').textContent=`Selected PR Creator: ${alias} · PR Search includes pending and PO-generated PRs.`;$('creatorReportExportBtn').disabled=false;page=0;activateTab('tracker');loadRecords()}
+let selectedCreatorForReport='',creatorDrilldownRequest=0;
+function clearCreatorSelection(){
+ selectedCreatorForReport='';
+ $('creatorReportSelection').textContent='Select a creator bar to view their PRs here and enable the creator-wise Excel report.';
+ $('creatorReportExportBtn').disabled=true;
+ if($('clearCreatorSelectionBtn'))$('clearCreatorSelectionBtn').hidden=true;
+ if($('creatorDrilldownPanel'))$('creatorDrilldownPanel').hidden=true;
+ document.querySelectorAll('#creatorBars .barrow').forEach(b=>b.classList.remove('is-selected'));
+}
+async function filterCreator(alias){selectedCreatorForReport=alias;
+ if(selectedCreatorForReport&&selectedCreatorForReport===alias){
+  $('creatorReportSelection').textContent=`Selected PR Creator: ${alias} · Includes pending and PO-generated PRs. Click "Export creator report Excel" to download.`;
+ }
+ $('creatorReportExportBtn').disabled=false;
+ if($('clearCreatorSelectionBtn'))$('clearCreatorSelectionBtn').hidden=false;
+ document.querySelectorAll('#creatorBars .barrow').forEach(b=>b.classList.toggle('is-selected',b.dataset.dashboardValue===alias));
+ const panel=$('creatorDrilldownPanel'),rowsEl=$('creatorDrilldownRows'),statusEl=$('creatorDrilldownStatus');
+ if(!panel||!rowsEl||!statusEl)return;
+ const req=++creatorDrilldownRequest;
+ panel.hidden=false;
+ statusEl.textContent=`Loading PRs for ${alias}…`;
+ rowsEl.innerHTML='<tr><td colspan="8" class="empty">Loading…</td></tr>';
+ try{
+  const p=filters(true);
+  p.set('pr_creator',alias);
+  p.set('q','');
+  p.set('limit','50');
+  p.set('offset','0');
+  p.set('sort_by','tat_desc');
+  const d=await get('/api/records?'+p.toString());
+  if(req!==creatorDrilldownRequest)return;
+  const rows=d.rows||[];
+  statusEl.textContent=`Showing ${fmt(rows.length)} of ${fmt(d.total||0)} PRs for ${alias} (Pending + PO generated)`;
+  rowsEl.innerHTML=rows.length?rows.map(r=>`<tr>
+   <td><span class="link" data-pr-number="${esc(r.pr_number)}">${esc(r.pr_number)}</span></td>
+   <td><b>${money(r.pr_value)}</b></td>
+   <td>${esc(r.business||'')}<small class="cell-sub">Plant: ${esc(r.plant||'—')}</small></td>
+   <td>${esc(r.current_stage||'—')}</td>
+   <td>${esc(r.verticals||'—')}</td>
+   <td>${esc(r.task_owners||'—')}</td>
+   <td>${r.po_numbers?'—':fmt(r.tat_days)}</td>
+   <td>${r.po_numbers?`<span class="tag ok">PO created</span><small class="cell-sub">${esc(r.po_numbers)}</small>`:'<span class="tag">Pending</span>'}</td>
+  </tr>`).join(''):'<tr><td colspan="8" class="empty">No matching PRs found.</td></tr>';
+ }catch(e){
+  if(req===creatorDrilldownRequest)statusEl.textContent='Unable to load PRs for this creator. You can still export the Excel report.';
+ }
+}
 let selectedOwnerDrilldown=null,ownerDrilldownPage=0,ownerDrilldownRequest=0;
 async function filterOwner(vertical,owner,filterValue){
  selectedOwnerDrilldown={vertical,owner,filterValue:filterValue||owner};
@@ -493,7 +524,7 @@ async function compare(weekly=false){
 }
 let tatGuideData=[];async function openTatGuide(){ $('tatGuideModal').classList.add('open');$('tatGuideTitle').textContent='TAT Status · Task-wise breakdown';$('tatGuideSummary').textContent='Loading task-wise SLA counts for the current dashboard filters…';$('tatGuideRows').innerHTML='<tr><td colspan="5" class="empty">Loading…</td></tr>';try{const d=await get('/api/summary?'+filters().toString());tatGuideData=d.tat_sla_breakdown||[];renderTatGuide()}catch(e){$('tatGuideSummary').textContent='Unable to load TAT guide. Please refresh and try again.';$('tatGuideRows').innerHTML='<tr><td colspan="5" class="empty">TAT guide unavailable.</td></tr>';console.error(e)}}function renderTatGuide(){const out=tatGuideData.reduce((a,x)=>a+(x.out||0),0),within=tatGuideData.reduce((a,x)=>a+(x.within||0),0),unconfigured=tatGuideData.reduce((a,x)=>a+(x.unconfigured||0),0);$('tatGuideTitle').textContent='TAT Status · Task-wise breakdown';$('tatGuideSummary').innerHTML=`<b>${fmt(out+within)} classified PRs</b>: ${fmt(out)} Out of TAT and ${fmt(within)} Within TAT. ${fmt(unconfigured)} PRs are in stages without a configured SLA and are excluded from the classified totals.`;const rows=tatGuideData.filter(x=>x.allowed_days!==null&&(x.out>0||x.within>0));$('tatGuideRows').innerHTML=rows.length?rows.map(x=>`<tr><td><b>${esc(x.stage)}</b> <span class="smallnote">(${esc(x.code)})</span></td><td>${fmt(x.allowed_days)} days</td><td>${fmt(x.total)}</td><td><span class="tag ${x.out?'':'ok'}">${fmt(x.out)}</span></td><td><span class="tag ok">${fmt(x.within)}</span></td></tr>`).join(''):'<tr><td colspan="5" class="empty">No configured-SLA PRs under the current filters.</td></tr>';const unknown=tatGuideData.filter(x=>x.allowed_days===null);if(unknown.length)$('tatGuideRows').innerHTML+=unknown.map(x=>`<tr><td><b>${esc(x.stage)}</b> <span class="smallnote">(${esc(x.code)})</span></td><td><span class="tag na">Not configured</span></td><td>${fmt(x.total)}</td><td>—</td><td>—</td></tr>`).join('')}async function openUnmappedPrs(){const modal=$('unmappedPrModal');modal.classList.add('open');$('unmappedPrRows').innerHTML='<tr><td colspan="9" class="empty">Loading…</td></tr>';$('unmappedPrMeta').textContent='Loading current pending PRs…';try{const d=await get('/api/unmapped-prs?'+filters().toString());$('unmappedPrMeta').textContent=`Report date: ${dmy(d.report_date)} · ${fmt(d.total)} distinct pending PRs`;$('unmappedPrRows').innerHTML=d.items.length?d.items.map(x=>`<tr><td><span class="link" data-pr-number="${esc(x.pr_number)}">${esc(x.pr_number)}</span></td><td>${esc(x.pr_creator_name||'Not available')}</td><td>${esc(x.step_name||'Not specified')}</td><td>${esc(x.task_owner||'Unassigned')}</td><td>${esc(x.storage_location||'Not mapped')}</td><td>${esc(x.plant||'')}</td><td>${esc(x.task_start_date||'')}</td><td>${fmt(x.tat_days)}</td><td>${money(x.pr_value)}</td></tr>`).join(''):'<tr><td colspan="9" class="empty">No 1.A or unconfigured-SLA pending PRs under the current filters.</td></tr>'}catch(e){$('unmappedPrMeta').textContent='Unable to load unmapped PRs.';$('unmappedPrRows').innerHTML='<tr><td colspan="9" class="empty">Unable to load PR details. Please retry.</td></tr>';console.error(e)}}function closeUnmappedPrs(){$('unmappedPrModal').classList.remove('open')}
 const unmappedExportButton=$('unmappedPrExportBtn');if(unmappedExportButton)unmappedExportButton.onclick=()=>{const u=JSON.parse(sessionStorage.getItem('jswUserSession')||'{}');if(!['SUPER_ADMIN','ALL_DEPARTMENT'].includes(u.role))return;window.location='/api/unmapped-prs.xlsx?'+filters().toString()};function closeTatGuide(){$('tatGuideModal').classList.remove('open')}
-async function showPR(pr){$('modalTitle').textContent='PR '+pr;$('modalBody').innerHTML='<div class="loading-inline">Loading PR details…</div>';$('modal').classList.add('open');try{let d=await get('/api/pr/'+encodeURIComponent(pr));$('modalTitle').textContent='PR '+pr;let h=`<div class="pr-meta-cards"><div class="pr-creator-card"><span>PR CREATOR NAME</span><strong>${esc(d.pr_creator_name||'Not available in source report')}</strong></div><div class="pr-creator-card"><span>CURRENT TASK OWNER</span><strong>${esc(d.task_owner_summary||'No active task owner')}</strong></div></div>`;const description=d.procurement_metadata?.description||'Not available in source report';h+=`<section class="pr-description-card"><span>MATERIAL DESCRIPTION</span><div>${esc(description)}</div></section>`;if(d.pending_tasks.length){h+='<h3>Current pending task rows</h3><div class="tablewrap"><table><tr><th>PR Creator Name</th><th>Stage</th><th>Sourcing</th><th>Department</th><th>Task owner</th><th>Start date</th><th>TAT status</th><th>TAT days</th><th>State</th></tr>'+d.pending_tasks.map(x=>`<tr><td><strong class="creator-name">${esc(d.pr_creator_name||x.pr_creator_name||'Not available')}</strong></td><td>${esc(x.step_name)}</td><td>${esc(x.sourcing)}</td><td>${esc(x.storage_location)}</td><td>${esc(x.task_owner)}</td><td>${esc(x.task_start_date)}</td><td>${esc(x.tat_status)}</td><td>${fmt(x.tat_days)}</td><td>${esc(x.state)}</td></tr>`).join('')+'</table></div>'}if(d.po_records.length){h+='<h3 style="margin-top:18px">PO records in latest report</h3><div class="tablewrap"><table><tr><th>PR Creator Name</th><th>PO number</th><th>PO date</th><th>PO creator</th><th>State</th><th>PR value</th></tr>'+d.po_records.map(x=>`<tr><td><strong class="creator-name">${esc(d.pr_creator_name||x.pr_creator_name||'Not available')}</strong></td><td>${esc(x.po_number)}</td><td>${esc(x.po_date)}</td><td>${esc(x.po_creator)}</td><td>${esc(x.state)}</td><td>${money(x.pr_value)}</td></tr>`).join('')+'</table></div>'}h+='<h3 style="margin-top:18px">Snapshot history</h3>'+d.history.map(x=>`<div style="padding:10px 0;border-bottom:1px solid #e5ebf1"><b>${dmy(x.report_date)}</b><div class="smallnote">${x.tasks.length} pending task row(s) · ${x.pos.length} PO row(s)</div>${x.tasks.map(t=>`<div class="smallnote">${esc(t.step_name)} · ${esc(t.sourcing)} · ${esc(t.task_owner)} · ${esc(t.tat_status)} (${fmt(t.tat_days)} days)</div>`).join('')}${x.pos.map(p=>`<div class="smallnote">PO ${esc(p.po_number)} · ${esc(p.po_date)} · ${esc(p.po_creator)}</div>`).join('')}</div>`).join('');$('modalBody').innerHTML=h}catch(e){$('modalBody').innerHTML='<div class="empty">Unable to load PR details. Please retry.</div>';console.error('PR detail load failed',e)}}function closeModal(){$('modal').classList.remove('open')}
+async function showPR(pr){$('modalTitle').textContent='PR '+pr;$('modalBody').innerHTML='<div class="loading-inline">Loading PR details…</div>';$('modal').classList.add('open');try{let d=await get('/api/pr/'+encodeURIComponent(pr));$('modalTitle').textContent='PR '+pr;let h=`<div class="pr-meta-cards"><div class="pr-creator-card"><span>PR CREATOR NAME</span><strong>${esc(d.pr_creator_name||'Not available in source report')}</strong></div><div class="pr-creator-card"><span>CURRENT TASK OWNER</span><strong>${esc(d.task_owner_summary||'No active task owner')}</strong></div></div>`;const description=d.procurement_metadata?.description||'Not available in source report';h+=`<section class="pr-description-card"><span>MATERIAL DESCRIPTION</span><strong>${esc(description)}</strong></section>`;if(d.pending_tasks.length){h+='<h3>Current pending task rows</h3><div class="tablewrap"><table><tr><th>PR Creator Name</th><th>Stage</th><th>Sourcing</th><th>Department</th><th>Task owner</th><th>Start date</th><th>TAT status</th><th>TAT days</th><th>State</th></tr>'+d.pending_tasks.map(x=>`<tr><td><strong class="creator-name">${esc(d.pr_creator_name||x.pr_creator_name||'Not available')}</strong></td><td>${esc(x.step_name)}</td><td>${esc(x.sourcing)}</td><td>${esc(x.storage_location)}</td><td>${esc(x.task_owner)}</td><td>${esc(x.task_start_date)}</td><td>${esc(x.tat_status)}</td><td>${fmt(x.tat_days)}</td><td>${esc(x.state)}</td></tr>`).join('')+'</table></div>'}if(d.po_records.length){h+='<h3 style="margin-top:18px">PO records in latest report</h3><div class="tablewrap"><table><tr><th>PR Creator Name</th><th>PO number</th><th>PO date</th><th>PO creator</th><th>State</th><th>PR value</th></tr>'+d.po_records.map(x=>`<tr><td><strong class="creator-name">${esc(d.pr_creator_name||x.pr_creator_name||'Not available')}</strong></td><td>${esc(x.po_number)}</td><td>${esc(x.po_date)}</td><td>${esc(x.po_creator)}</td><td>${esc(x.state)}</td><td>${money(x.pr_value)}</td></tr>`).join('')+'</table></div>'}h+='<h3 style="margin-top:18px">Snapshot history (last 15 days)</h3>'+d.history.map(x=>`<div style="padding:10px 0;border-bottom:1px solid #e5ebf1"><b>${dmy(x.report_date)}</b><div class="smallnote">${x.tasks.length} pending task row(s) · ${x.pos.length} PO row(s)</div>${x.tasks.map(t=>`<div class="smallnote">${esc(t.step_name)} · ${esc(t.sourcing)} · ${esc(t.task_owner)} · ${esc(t.tat_status)} (${fmt(t.tat_days)} days)</div>`).join('')}${x.pos.map(p=>`<div class="smallnote">PO ${esc(p.po_number)} · ${esc(p.po_date)} · ${esc(p.po_creator)}</div>`).join('')}</div>`).join('');$('modalBody').innerHTML=h}catch(e){$('modalBody').innerHTML='<div class="empty">Unable to load PR details. Please retry.</div>';console.error('PR detail load failed',e)}}function closeModal(){$('modal').classList.remove('open')}
 function markFiltersPending(){const b=$('applyDashboardFilters');if(b){b.classList.add('pending');b.textContent='Apply Filters • Changes pending';}}
 $('prPrefix').addEventListener('change',async()=>{filterTouched.procurement_vertical=true;for(const k of ['business','location','plant']){clearMulti(k);filterTouched[k]=false;}if($('prPrefix').value==='supply'){let f=await get('/api/filters?scope=focus&pr_prefix=supply');for(const k of ['business','location','plant'])populateMulti(k,(f[k]||[]).map(x=>({...x,default:false})));}updateViewContext();markFiltersPending()});
 $('scope').addEventListener('change',async()=>{for(const k of ['business','location','plant']){clearMulti(k);filterTouched[k]=false;}markFiltersPending()});
@@ -512,13 +543,89 @@ $('prevBtn').onclick=()=>{page=Math.max(0,page-1);loadRecords()};$('nextBtn').on
 $('clearOwnerDrilldown').onclick=clearOwnerDrilldown;
 $('ownerDrilldownExport').onclick=()=>{if(!selectedOwnerDrilldown)return;const p=filters(true);p.set('vertical',selectedOwnerDrilldown.vertical);p.set('task_owner',selectedOwnerDrilldown.filterValue);p.set('q','');p.set('sort_by','tat_desc');window.location='/api/vertical-owner-export.xlsx?'+p.toString()};
 $('exportAllVerticalsBtn').onclick=()=>{const p=filters(true);p.delete('vertical');p.delete('task_owner');p.set('q','');p.set('sort_by','tat_desc');window.location='/api/vertical-workload-export.xlsx?'+p.toString()};
+for(const [btnId,vert] of [['exportCptVerticalBtn','CPT'],['exportGbsVerticalBtn','GBS'],['exportCommercialVerticalBtn','LB']]){
+ const el=$(btnId);
+ if(el)el.onclick=()=>{const p=filters(true);p.set('vertical',vert);p.delete('task_owner');p.set('q','');p.set('sort_by','tat_desc');window.location='/api/vertical-owner-export.xlsx?'+p.toString()};
+}
 $('ownerDrilldownPrev').onclick=()=>{if(ownerDrilldownPage>0){ownerDrilldownPage--;loadOwnerDrilldown()}};
 $('ownerDrilldownNext').onclick=()=>{ownerDrilldownPage++;loadOwnerDrilldown()};
 $('creatorReportExportBtn').onclick=()=>{if(!selectedCreatorForReport)return;let p=new URLSearchParams();p.set('creator',selectedCreatorForReport);p.set('scope',$('scope').value);p.set('pr_prefix',$('prPrefix').value);window.location='/api/creator-report.xlsx?'+p.toString()};
-$('exportExcelBtn').onclick=()=>{let p=filters(true);p.set('q',$('search').value.trim());p.set('sort_by',$('sortBy').value);window.location='/api/export.xlsx?'+p.toString()};$('clearStorageBtn').onclick=async()=>{clearMulti('storage_location');filterTouched.storage_location=true;updateMulti('storage_location');updateDepartmentStorageSelectionCount();syncMovementDepartmentsFromDashboard();page=0;const b=$('applyDashboardFilters');if(b){b.disabled=true;b.textContent='Applying…'}try{await Promise.all([refresh(),compare(false)]);const h=$('filterSelectionHint');if(h)h.textContent='Department filter cleared; all departments in the current scope are displayed.'}finally{if(b){b.disabled=false;b.textContent='Apply Filters'}}};$('clearDepartmentStorageSelection').onclick=()=>{clearMulti('storage_location');filterTouched.storage_location=true;updateMulti('storage_location');updateDepartmentStorageSelectionCount();markFiltersPending();};$('applyDepartmentStorageSelection').onclick=applyDepartmentStorageSelection;$('settingsResetBtn').onclick=async()=>{supplySettings={vertical:'supply',business:['JSW Steel Ltd.','JSW Green Steel Ltd.'],locations:['Dolvi','Salav','Anjar Gujrat'],plants:['1007','1020','1021','1029','1811','9041','9042'],creators:['Gourav Kulaste','Gunasree Addanki','Hiranmayi Toutam','Kunwar Adhiraj Singh','Mahesh V Todkar','Priyanka K Yengandalwar','Roydane Viegas','Sayali Temkar','Tejas Narsale','Vandhana Karri','Yuti Rajurkar','Vivek Sawant','Pooja Patil']};await persistSupplySettings();renderSupplySettings();$('scope').value='focus';applyDefaults();updateViewContext();page=0;refresh()};
+if($('clearCreatorSelectionBtn'))$('clearCreatorSelectionBtn').onclick=clearCreatorSelection;
+$('exportExcelBtn').onclick=()=>{let p=filters(true);if(selectedCreatorForReport&&!$('searchAllCreators')?.checked)p.set('pr_creator',selectedCreatorForReport);p.set('q',$('search').value.trim());p.set('sort_by',$('sortBy').value);window.location='/api/export.xlsx?'+p.toString()};$('clearStorageBtn').onclick=async()=>{clearMulti('storage_location');filterTouched.storage_location=true;updateMulti('storage_location');updateDepartmentStorageSelectionCount();syncMovementDepartmentsFromDashboard();page=0;const b=$('applyDashboardFilters');if(b){b.disabled=true;b.textContent='Applying…'}try{await Promise.all([refresh(),compare(false)]);const h=$('filterSelectionHint');if(h)h.textContent='Department filter cleared; all departments in the current scope are displayed.'}finally{if(b){b.disabled=false;b.textContent='Apply Filters'}}};$('clearDepartmentStorageSelection').onclick=()=>{clearMulti('storage_location');filterTouched.storage_location=true;updateMulti('storage_location');updateDepartmentStorageSelectionCount();markFiltersPending();};$('applyDepartmentStorageSelection').onclick=applyDepartmentStorageSelection;$('settingsResetBtn').onclick=async()=>{supplySettings={vertical:'supply',business:['JSW Steel Ltd.','JSW Green Steel Ltd.'],locations:['Dolvi','Salav','Anjar Gujrat'],plants:['1007','1020','1021','1029','1811','9041','9042'],creators:['Gourav Kulaste','Gunasree Addanki','Hiranmayi Toutam','Kunwar Adhiraj Singh','Mahesh V Todkar','Priyanka K Yengandalwar','Roydane Viegas','Sayali Temkar','Tejas Narsale','Vandhana Karri','Yuti Rajurkar','Vivek Sawant','Pooja Patil']};await persistSupplySettings();renderSupplySettings();$('scope').value='focus';applyDefaults();updateViewContext();page=0;refresh()};
 async function persistSupplySettings(){let r=await fetch('/api/dashboard-settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(supplySettings)});if(!r.ok)throw Error(await r.text());supplySettings=await r.json();return supplySettings}
 function renderSupplySettings(){if(!$('settingBusinesses'))return;$('settingBusinesses').value=(supplySettings.business||[]).join(', ');$('settingLocations').value=(supplySettings.locations||[]).join(', ');$('supplyPlantSettingsList').innerHTML=(supplySettings.plants||[]).map((n,i)=>`<div class="settings-creator-chip"><span>${esc(n)}</span><button type="button" data-remove-plant="${i}" aria-label="Remove plant ${esc(n)}">×</button></div>`).join('');$('supplyCreatorSettingsList').innerHTML=(supplySettings.creators||[]).map((n,i)=>`<div class="settings-creator-chip"><span>${esc(n)}</span><button type="button" data-remove-creator="${i}" aria-label="Remove ${esc(n)}">×</button></div>`).join('');$('settingsSaveStatus').textContent=`${supplySettings.creators.length} configured default creators`;}
 $('addSupplyCreator').onclick=()=>{let v=$('newSupplyCreator').value.trim();if(!v)return;if(!supplySettings.creators.some(x=>x.toLowerCase()===v.toLowerCase()))supplySettings.creators.push(v);$('newSupplyCreator').value='';renderSupplySettings()};$('addSupplyPlant').onclick=()=>{let v=$('newSupplyPlant').value.trim();if(!v)return;if(!supplySettings.plants.some(x=>x.toLowerCase()===v.toLowerCase()))supplySettings.plants.push(v);$('newSupplyPlant').value='';renderSupplySettings()};$('newSupplyPlant').addEventListener('keydown',e=>{if(e.key==='Enter')$('addSupplyPlant').click()});$('supplyPlantSettingsList').addEventListener('click',e=>{let b=e.target.closest('[data-remove-plant]');if(b){supplySettings.plants.splice(Number(b.dataset.removePlant),1);renderSupplySettings()}});$('newSupplyCreator').addEventListener('keydown',e=>{if(e.key==='Enter')$('addSupplyCreator').click()});$('supplyCreatorSettingsList').addEventListener('click',e=>{let b=e.target.closest('[data-remove-creator]');if(b){supplySettings.creators.splice(Number(b.dataset.removeCreator),1);renderSupplySettings()}});$('saveSupplyDefaults').onclick=async()=>{supplySettings.business=$('settingBusinesses').value.split(',').map(x=>x.trim()).filter(Boolean);supplySettings.locations=$('settingLocations').value.split(',').map(x=>x.trim()).filter(Boolean);supplySettings.plants=[...supplySettings.plants];try{await persistSupplySettings();renderSupplySettings();$('settingsSaveStatus').textContent='Saved successfully';applyDefaults();updateViewContext();page=0;refresh()}catch(e){alert('Unable to save defaults: '+e.message)}};
+window.loadEmergencyCases=async function(){
+ const rowsEl=$('emergencyRows'),metaEl=$('emergencyMeta');
+ if(!rowsEl)return;
+ rowsEl.innerHTML='<tr><td colspan="10" class="empty">Loading emergency cases…</td></tr>';
+ const p=new URLSearchParams();
+ const q=($('emergencySearch')?.value||'').trim();
+ const dept=$('emergencyDepartment')?.value||'';
+ const st=$('emergencyStatus')?.value||'';
+ if(q)p.set('q',q);
+ if(dept)p.set('department',dept);
+ if(st)p.set('status',st);
+ try{
+  const d=await get('/api/emergency-cases?'+p.toString());
+  if($('emergencyTotal'))$('emergencyTotal').textContent=fmt(d.total||0);
+  if($('emergencyCompleted'))$('emergencyCompleted').textContent=fmt(d.completed||0);
+  if($('emergencyPending'))$('emergencyPending').textContent=fmt(d.pending||0);
+  if($('emergencyValue'))$('emergencyValue').textContent=money(d.total_value||0);
+  const deptSel=$('emergencyDepartment');
+  const u=JSON.parse(sessionStorage.getItem('jswUserSession')||'{}');
+  if(deptSel){
+   if(u.role==='USER_DEPARTMENT'){deptSel.hidden=true;deptSel.value='';}
+   else{
+    deptSel.hidden=false;
+    if(deptSel.options.length<=1&&(d.departments||[]).length){
+     deptSel.innerHTML='<option value="">All Departments</option>'+d.departments.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');
+     if(dept)deptSel.value=dept;
+    }
+   }
+  }
+  const stSel=$('emergencyStatus');
+  if(stSel&&stSel.options.length<=1&&(d.statuses||[]).length){
+   stSel.innerHTML='<option value="">All Statuses</option>'+d.statuses.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');
+   if(st)stSel.value=st;
+  }
+  if(metaEl)metaEl.textContent=`Showing ${fmt((d.rows||[]).length)} of ${fmt(d.total||0)} emergency records`+(u.role==='USER_DEPARTMENT'&&u.department?` · Department scope: ${u.department}`:'');
+  rowsEl.innerHTML=(d.rows||[]).length?d.rows.map(r=>{
+   const done=String(r.current_status||'').trim().toLowerCase()==='completed';
+   return `<tr>
+    <td>${esc(r.s_no??'—')}</td>
+    <td><b>${esc(r.pr_number||'—')}</b><small class="cell-sub">Trk: ${esc(r.tracking_number||'—')}</small></td>
+    <td>${esc(r.pr_creator_name||'—')}<small class="cell-sub">${esc(r.pr_date||'—')}</small></td>
+    <td><b>${esc(r.department||'Unmapped')}</b><small class="cell-sub">${esc(r.storage_location||'—')} · Plant ${esc(r.plant||'—')}</small></td>
+    <td class="pr-description-cell"><b>${esc(r.material||'—')}</b><small class="cell-sub">${esc(r.material_description||'—')}</small></td>
+    <td>${r.pr_qty!=null?fmt(r.pr_qty):'—'}</td>
+    <td><b>${money(r.total_pr_value||0)}</b></td>
+    <td>${r.po_number?`<b>${esc(r.po_number)}</b><small class="cell-sub">${esc(r.po_status||'')} ${r.po_date?'· '+esc(r.po_date):''}</small>`:(esc(r.po_status||'—'))}</td>
+    <td>${r.vendor_name?`${esc(r.vendor_name)}<small class="cell-sub">${esc(r.vendor||'')}</small>`:'—'}</td>
+    <td><span class="tag ${done?'ok':''}">${esc(r.current_status||'—')}</span></td>
+   </tr>`;
+  }).join(''):'<tr><td colspan="10" class="empty">No emergency cases found in your authorized scope.</td></tr>';
+ }catch(e){
+  if(metaEl)metaEl.textContent='Unable to load emergency cases.';
+  rowsEl.innerHTML='<tr><td colspan="10" class="empty">Unable to load emergency cases.</td></tr>';
+ }
+};
+if($('applyEmergencyBtn'))$('applyEmergencyBtn').onclick=()=>window.loadEmergencyCases();
+if($('clearEmergencyBtn'))$('clearEmergencyBtn').onclick=()=>{if($('emergencySearch'))$('emergencySearch').value='';if($('emergencyDepartment'))$('emergencyDepartment').value='';if($('emergencyStatus'))$('emergencyStatus').value='';window.loadEmergencyCases();};
+if($('emergencyDepartment'))$('emergencyDepartment').onchange=()=>window.loadEmergencyCases();
+if($('emergencyStatus'))$('emergencyStatus').onchange=()=>window.loadEmergencyCases();
+if($('refreshEmergencyBtn'))$('refreshEmergencyBtn').onclick=()=>window.loadEmergencyCases();
+if($('emergencySearch'))$('emergencySearch').addEventListener('keydown',e=>{if(e.key==='Enter')window.loadEmergencyCases();});
+if($('exportEmergencyBtn'))$('exportEmergencyBtn').onclick=()=>{
+ const p=new URLSearchParams();
+ const q=($('emergencySearch')?.value||'').trim();
+ const dept=$('emergencyDepartment')?.value||'';
+ const st=$('emergencyStatus')?.value||'';
+ if(q)p.set('q',q);
+ if(dept)p.set('department',dept);
+ if(st)p.set('status',st);
+ window.location='/api/emergency-cases.xlsx?'+p.toString();
+};
 init();
 
 
@@ -552,10 +659,10 @@ $('plant1007MappingGroups')?.addEventListener('click',async e=>{const b=e.target
  const quick=main.querySelector('.quick-actions');
  if(quick) quick.remove();
  const direct=[...main.querySelectorAll(':scope > .grid2')].filter(x=>!x.id);
- const storage=main.querySelector('#storageWorkspace');
+ const storage=main.querySelector('#storageWorkspace'), emergency=main.querySelector('#emergency');
  const movement=main.querySelector('#movement'), ownership=main.querySelector('#ownership'), tracker=main.querySelector('#tracker'), settings=main.querySelector('#settings'), about=main.querySelector('#about');
  const makeView=id=>{let v=document.createElement('section');v.className='view';v.id='view-'+id;main.appendChild(v);return v};
- const views={overview:makeView('overview'),storage:makeView('storage'),movement:makeView('movement'),tracker:makeView('tracker'),ownership:makeView('ownership'),settings:makeView('settings'),about:makeView('about')};
+ const views={overview:makeView('overview'),storage:makeView('storage'),emergency:makeView('emergency'),movement:makeView('movement'),tracker:makeView('tracker'),ownership:makeView('ownership'),settings:makeView('settings'),about:makeView('about')};
  views.overview.classList.add('active');
  // Quick Location View belongs only inside the Dashboard's Pending PRs by plant
  // chart. It is shown to Super Admin and All Department roles only.
@@ -568,6 +675,7 @@ $('plant1007MappingGroups')?.addEventListener('click',async e=>{const b=e.target
  if(coverageBanner) views.overview.appendChild(coverageBanner);
  [pageHeading,note,kpis,...direct].forEach(x=>x&&views.overview.appendChild(x));
  if(storage)views.storage.appendChild(storage);
+ if(emergency)views.emergency.appendChild(emergency);
  views.movement.appendChild(movement);views.tracker.appendChild(tracker);views.ownership.appendChild(ownership);
  // Keep legacy filter inputs hidden for backward-compatible query state, but remove the visible Apply Filters panel.
  const legacyFilters=document.getElementById('legacySettingsCompatibility');
@@ -577,7 +685,7 @@ $('plant1007MappingGroups')?.addEventListener('click',async e=>{const b=e.target
  window.jswCanQuickLocation=false;
  window.updateQuickLocationVisibility=function(){if(quickScope)quickScope.hidden=!(window.jswCanQuickLocation && window.currentWorkspaceTab==='overview');};
  window.updateQuickLocationVisibility();
- window.activateTab=function(tab){if(!views[tab])return;window.currentWorkspaceTab=tab;if(tab==='settings'&&$('plant1007MappingGroups'))loadPlant1007Mapping().catch(e=>$('plant1007MappingStatus').textContent='Unable to load: '+e.message);Object.entries(views).forEach(([k,v])=>{v.classList.toggle('active',k===tab)});window.updateQuickLocationVisibility();document.querySelectorAll('.sidebar-menu a').forEach(a=>a.classList.toggle('active',a.dataset.tab===tab));document.querySelectorAll('#mainNav a').forEach(a=>a.classList.toggle('active',a.dataset.tab===tab));window.scrollTo({top:0,behavior:'auto'});};
+ window.activateTab=function(tab){if(!views[tab])return;window.currentWorkspaceTab=tab;if(tab==='settings'&&$('plant1007MappingGroups'))loadPlant1007Mapping().catch(e=>$('plant1007MappingStatus').textContent='Unable to load: '+e.message);if(tab==='emergency'&&typeof window.loadEmergencyCases==='function')window.loadEmergencyCases();Object.entries(views).forEach(([k,v])=>{v.classList.toggle('active',k===tab)});window.updateQuickLocationVisibility();document.querySelectorAll('.sidebar-menu a').forEach(a=>a.classList.toggle('active',a.dataset.tab===tab));document.querySelectorAll('#mainNav a').forEach(a=>a.classList.toggle('active',a.dataset.tab===tab));window.scrollTo({top:0,behavior:'auto'});};
  document.querySelectorAll('.sidebar-menu a').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();window.activateTab(a.dataset.tab)}));
  document.querySelectorAll('#mainNav a').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();window.activateTab(a.dataset.tab)}));
 })();
@@ -736,5 +844,3 @@ document.addEventListener('keydown', event => {
   event.target.click();
  }
 });
-
-const qualityRefreshButton=$('refreshQualityBtn');if(qualityRefreshButton)qualityRefreshButton.addEventListener('click',loadQuality);

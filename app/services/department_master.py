@@ -11,6 +11,29 @@ MASTER_PATH = Path(__file__).resolve().parents[2] / 'config' / 'department_stora
 MASTER_VERSION = 'jsw-supply-department-master-2026-12-12-v1'
 UNMAPPED = 'Unmapped'
 
+_DEPARTMENT_CACHE: dict[tuple[str, str], str] | None = None
+
+
+def invalidate_department_cache() -> None:
+    global _DEPARTMENT_CACHE
+    _DEPARTMENT_CACHE = None
+
+
+def _get_department_map(conn) -> dict[tuple[str, str], str]:
+    global _DEPARTMENT_CACHE
+    if _DEPARTMENT_CACHE is not None:
+        return _DEPARTMENT_CACHE
+    rows = conn.execute(
+        "SELECT plant_code, storage_location_code, department FROM department_storage_master WHERE mapping_status='CONFIRMED'"
+    ).fetchall()
+    mapping = {
+        (str(r[0]).strip(), str(r[1]).strip()): str(r[2])
+        for r in rows
+    }
+    if mapping:
+        _DEPARTMENT_CACHE = mapping
+    return mapping
+
 
 def read_master():
     payload = json.loads(MASTER_PATH.read_text(encoding='utf-8'))
@@ -51,13 +74,13 @@ def ensure_department_master(conn, *, create_schema=True):
              r['location'],r['supply_pending_rows'],r['reviewer_comments'],MASTER_VERSION))
     conn.execute('''INSERT INTO dashboard_config(config_key,config_value) VALUES('department_master_version',?)
         ON CONFLICT(config_key) DO UPDATE SET config_value=excluded.config_value''',(MASTER_VERSION,))
+    invalidate_department_cache()
     return payload
 
 
 def lookup_department(conn, plant_code, storage_location_code):
-    if not str(plant_code or '').strip() or not str(storage_location_code or '').strip() or str(storage_location_code).strip() == '-':
+    p = str(plant_code or '').strip()
+    s = str(storage_location_code or '').strip()
+    if not p or not s or s == '-':
         return UNMAPPED
-    row = conn.execute('''SELECT department FROM department_storage_master
-        WHERE plant_code=? AND storage_location_code=? AND mapping_status='CONFIRMED' ''',
-        (str(plant_code).strip(),str(storage_location_code).strip())).fetchone()
-    return str(row[0]) if row else UNMAPPED
+    return _get_department_map(conn).get((p, s), UNMAPPED)

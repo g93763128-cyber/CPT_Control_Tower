@@ -76,21 +76,12 @@ def test_vertical_owner_endpoint_applies_department_pair_scope():
     assert "_append_department_pair_scope(po_where,po_args,'po_records.',po_table=True)" in endpoint
 
 
-def test_data_quality_endpoint_applies_department_pair_scope():
+def test_data_quality_report_is_removed_from_dashboard_and_api():
     from pathlib import Path
-    source = (Path(__file__).resolve().parents[1] / 'app' / 'legacy.py').read_text(encoding='utf-8')
-    start = source.index("@app.get('/api/data-quality')")
-    end = source.index("def _excel_safe", start)
-    endpoint = source[start:end]
-    assert "_append_department_pair_scope(where,args,'')" in endpoint
-
-
-def test_data_quality_report_is_rendered_and_loaded_in_dashboard():
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[1] / 'app' / 'static'
-    html = (root / 'index.html').read_text(encoding='utf-8')
-    js = (root / 'js' / 'dashboard.js').read_text(encoding='utf-8')
-    assert 'id="dataQualityReport"' in html
-    assert 'id="qualitySummary"' in html and 'id="qualityRows"' in html
-    assert 'loadQuality()' in js
-    assert "'/api/data-quality?'" in js
+    root = Path(__file__).resolve().parents[1] / 'app'
+    html = (root / 'static' / 'index.html').read_text(encoding='utf-8')
+    js = (root / 'static' / 'js' / 'dashboard.js').read_text(encoding='utf-8')
+    backend = (root / 'legacy.py').read_text(encoding='utf-8')
+    assert 'id="dataQualityReport"' not in html
+    assert 'loadQuality()' not in js
+    assert "'/api/data-quality'" not in backend

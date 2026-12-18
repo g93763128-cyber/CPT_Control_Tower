@@ -1,7 +1,6 @@
 """Production SQL Server DB-API adapter for the PR-to-PO Control Tower.
 
-Production mode is SQL Server only. SQLite support is intentionally limited to
-unit tests when JSW_DATABASE_BACKEND=sqlite is explicitly selected.
+All database reads and writes use Microsoft SQL Server only.
 """
 from __future__ import annotations
 
@@ -9,6 +8,7 @@ import os
 import re
 from collections.abc import Mapping
 from contextlib import contextmanager
+from functools import lru_cache
 from urllib.parse import quote_plus
 
 
@@ -47,10 +47,12 @@ def _normalize_aggregate_value(value):
 
 
 class Row(Mapping):
-    def __init__(self, names, values):
-        self._names = tuple(names)
-        self._values = tuple(_normalize_aggregate_value(v) for v in values)
-        self._index = {str(n).lower(): i for i, n in enumerate(self._names)}
+    __slots__ = ("_names", "_values", "_index")
+
+    def __init__(self, names, values, index=None):
+        self._names = tuple(names) if not isinstance(names, tuple) else names
+        self._values = tuple(_normalize_aggregate_value(v) if isinstance(v, str) and _DISTINCT_AGGREGATE_SEPARATOR in v else v for v in values)
+        self._index = index if index is not None else {str(n).lower(): i for i, n in enumerate(self._names)}
 
     def __getitem__(self, key):
         if isinstance(key, int):
@@ -72,22 +74,26 @@ class Cursor:
         self._raw, self._cursor, self.lastrowid = raw, cursor, lastrowid
         self.rowcount = cursor.rowcount
         self.description = cursor.description
-        self._names = [x[0] for x in cursor.description] if cursor.description else []
+        self._names = tuple(x[0] for x in cursor.description) if cursor.description else ()
+        self._index = {str(n).lower(): i for i, n in enumerate(self._names)}
 
     def fetchone(self):
         row = self._cursor.fetchone()
-        return Row(self._names, row) if row is not None else None
+        return Row(self._names, row, self._index) if row is not None else None
 
     def fetchall(self):
-        return [Row(self._names, row) for row in self._cursor.fetchall()]
+        names, idx = self._names, self._index
+        return [Row(names, row, idx) for row in self._cursor.fetchall()]
 
     def fetchmany(self, size=None):
         rows = self._cursor.fetchmany(size) if size else self._cursor.fetchmany()
-        return [Row(self._names, row) for row in rows]
+        names, idx = self._names, self._index
+        return [Row(names, row, idx) for row in rows]
 
     def __iter__(self):
+        names, idx = self._names, self._index
         for row in self._cursor:
-            yield Row(self._names, row)
+            yield Row(names, row, idx)
 
 
 def _is_duplicate_key_error(exc: BaseException) -> bool:
@@ -98,6 +104,87 @@ def _is_duplicate_key_error(exc: BaseException) -> bool:
     """
     message = str(exc)
     return "2627" in message or "2601" in message
+
+
+_QUERY_TIMEOUT_SECONDS = max(5, int(os.getenv("JSW_SQLSERVER_QUERY_TIMEOUT", "60")))
+_FAST_EXECUTEMANY = os.getenv("JSW_SQLSERVER_FAST_EXECUTEMANY", "1").lower() in {"1", "true", "yes", "on"}
+
+
+@lru_cache(maxsize=512)
+def _translate_sql_cached(sql: str) -> str:
+    return _translate_sql_uncached(sql)
+
+
+def _translate_sql_uncached(sql: str) -> str:
+    q = sql.strip()
+    q = re.sub(r"^BEGIN\s+IMMEDIATE$", "BEGIN TRANSACTION", q, flags=re.I)
+    # Translate the two bounded SQLite temp-table patterns used for large
+    # PR lookups into connection-local SQL Server #temp tables. Names are
+    # allowlisted so user input can never become an identifier here.
+    q = re.sub(
+        r"CREATE TEMP TABLE IF NOT EXISTS\s+(requested_pr_numbers|creator_lookup_prs)",
+        lambda m: f"IF OBJECT_ID(N'tempdb..#{m.group(1)}', N'U') IS NULL CREATE TABLE #{m.group(1)}",
+        q,
+        flags=re.I,
+    )
+    q = re.sub(r"(?<!#)\b(requested_pr_numbers|creator_lookup_prs)\b", r"#\1", q, flags=re.I)
+    # SQLite DDL conveniences -> SQL Server DDL.
+    q = re.sub(r"CREATE TABLE IF NOT EXISTS\s+(\w+)",
+               lambda m: f"IF OBJECT_ID(N'{m.group(1)}', N'U') IS NULL CREATE TABLE {m.group(1)}", q, flags=re.I)
+    q = re.sub(r"CREATE INDEX IF NOT EXISTS\s+(\w+)",
+               lambda m: f"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'{m.group(1)}') CREATE INDEX {m.group(1)}", q, flags=re.I)
+    q = re.sub(r"CREATE UNIQUE INDEX IF NOT EXISTS\s+(\w+)",
+               lambda m: f"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'{m.group(1)}') CREATE UNIQUE INDEX {m.group(1)}", q, flags=re.I)
+    q = re.sub(r"INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT", "BIGINT IDENTITY(1,1) PRIMARY KEY", q, flags=re.I)
+    q = re.sub(r"INTEGER\s+PRIMARY\s+KEY", "BIGINT IDENTITY(1,1) PRIMARY KEY", q, flags=re.I)
+    q = re.sub(r"TEXT\s+PRIMARY\s+KEY\s+COLLATE\s+NOCASE", "NVARCHAR(450) PRIMARY KEY", q, flags=re.I)
+    q = re.sub(r"TEXT\s+PRIMARY\s+KEY", "NVARCHAR(450) PRIMARY KEY", q, flags=re.I)
+    q = re.sub(r"\bTEXT\b", "NVARCHAR(450)", q, flags=re.I)
+    for col in ("plant_code", "storage_location_code", "plant", "pr_number", "employee_key"):
+        q = re.sub(rf"(\b{col}\s+)NVARCHAR\(450\)", rf"\1NVARCHAR(64)", q, flags=re.I)
+    # Preserve unbounded JSON and descriptive payload columns.
+    for col in ("config_value", "user_json", "raw_json", "description", "old_value", "new_value"):
+        q = re.sub(rf"(\b{col}\s+)NVARCHAR\(450\)", rf"\1NVARCHAR(MAX)", q, flags=re.I)
+    q = re.sub(r"(\bemail\s+)NVARCHAR\(450\)", r"\1NVARCHAR(320)", q, flags=re.I)
+    q = re.sub(r"\bREAL\b", "FLOAT", q, flags=re.I)
+    q = re.sub(r"\bINTEGER\b", "BIGINT", q, flags=re.I)
+    q = re.sub(r"\s+COLLATE\s+NOCASE", "", q, flags=re.I)
+    # SQL Server cannot index expressions such as LOWER(email); the target
+    # collation already provides case-insensitive comparisons.
+    q = re.sub(r"CREATE INDEX (\w+) ON (\w+)\(LOWER\((\w+)\)\)", r"CREATE INDEX \1 ON \2(\3)", q, flags=re.I)
+
+    # Convert the one scalar latest-snapshot subquery as well as outer LIMITs.
+    q = re.sub(
+        r"\(SELECT\s+([^()]+?)\s+FROM\s+(\w+)\s+ORDER BY\s+([^()]+?)\s+LIMIT\s+(\d+)\)",
+        lambda m: f"(SELECT TOP ({m.group(4)}) {m.group(1)} FROM {m.group(2)} ORDER BY {m.group(3)})",
+        q, flags=re.I)
+    # SQL Server TOP replaces both fixed and parameterized trailing LIMIT.
+    # Keep the parameter tuple unchanged for LIMIT ? -> TOP (?) conversion.
+    lim_param = re.search(r"\s+LIMIT\s+\?\s*$", q, re.I)
+    if lim_param:
+        q = q[:lim_param.start()]
+        q = re.sub(r"^SELECT\s+", "SELECT TOP (?) ", q, count=1, flags=re.I)
+    else:
+        lim = re.search(r"\s+LIMIT\s+(\d+)\s*$", q, re.I)
+        if lim:
+            n = lim.group(1)
+            q = q[:lim.start()]
+            q = re.sub(r"^SELECT\s+", f"SELECT TOP ({n}) ", q, count=1, flags=re.I)
+
+    # SQL Server does not support GROUP_CONCAT. STRING_AGG is the native equivalent.
+    q = SQLServerConnection._replace_group_concat(q)
+
+    # SQLite INSERT OR IGNORE: duplicate-key errors are ignored by execute().
+    q = re.sub(r"^INSERT\s+OR\s+IGNORE\s+INTO", "INSERT INTO", q, flags=re.I)
+
+    # Translate SQLite ON CONFLICT upserts into SQL Server MERGE statements.
+    if re.search(r"\bON\s+CONFLICT\s*\(", q, re.I):
+        q = SQLServerConnection._upsert_to_merge(q)
+
+    # OUTPUT captures generated IDs where legacy code uses cursor.lastrowid.
+    if re.match(r"^INSERT\s+INTO\s+(snapshot_runs|config_audit_log)\b", q, re.I) and "OUTPUT INSERTED.id" not in q.upper():
+        q = re.sub(r"\)\s*VALUES", ") OUTPUT INSERTED.id VALUES", q, count=1, flags=re.I)
+    return q
 
 
 class SQLServerConnection:
@@ -145,78 +232,7 @@ class SQLServerConnection:
             pos = match.start() + len(replacement)
 
     def _translate(self, sql, params=()):
-        q = sql.strip()
-        q = re.sub(r"^BEGIN\s+IMMEDIATE$", "BEGIN TRANSACTION", q, flags=re.I)
-        # Translate the two bounded SQLite temp-table patterns used for large
-        # PR lookups into connection-local SQL Server #temp tables. Names are
-        # allowlisted so user input can never become an identifier here.
-        q = re.sub(
-            r"CREATE TEMP TABLE IF NOT EXISTS\s+(requested_pr_numbers|creator_lookup_prs)",
-            lambda m: f"IF OBJECT_ID(N'tempdb..#{m.group(1)}', N'U') IS NULL CREATE TABLE #{m.group(1)}",
-            q,
-            flags=re.I,
-        )
-        q = re.sub(r"(?<!#)\b(requested_pr_numbers|creator_lookup_prs)\b", r"#\1", q, flags=re.I)
-        # SQLite DDL conveniences -> SQL Server DDL.
-        q = re.sub(r"CREATE TABLE IF NOT EXISTS\s+(\w+)",
-                   lambda m: f"IF OBJECT_ID(N'{m.group(1)}', N'U') IS NULL CREATE TABLE {m.group(1)}", q, flags=re.I)
-        q = re.sub(r"CREATE INDEX IF NOT EXISTS\s+(\w+)",
-                   lambda m: f"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'{m.group(1)}') CREATE INDEX {m.group(1)}", q, flags=re.I)
-        q = re.sub(r"CREATE UNIQUE INDEX IF NOT EXISTS\s+(\w+)",
-                   lambda m: f"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'{m.group(1)}') CREATE UNIQUE INDEX {m.group(1)}", q, flags=re.I)
-        q = re.sub(r"INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT", "BIGINT IDENTITY(1,1) PRIMARY KEY", q, flags=re.I)
-        q = re.sub(r"INTEGER\s+PRIMARY\s+KEY", "BIGINT IDENTITY(1,1) PRIMARY KEY", q, flags=re.I)
-        q = re.sub(r"TEXT\s+PRIMARY\s+KEY\s+COLLATE\s+NOCASE", "NVARCHAR(450) COLLATE Latin1_General_100_CI_AS PRIMARY KEY", q, flags=re.I)
-        q = re.sub(r"TEXT\s+PRIMARY\s+KEY", "NVARCHAR(450) COLLATE Latin1_General_100_CI_AS PRIMARY KEY", q, flags=re.I)
-        q = re.sub(r"\bTEXT\b", "NVARCHAR(450)", q, flags=re.I)
-        for col in ("plant_code", "storage_location_code", "plant", "pr_number", "employee_key"):
-            q = re.sub(rf"(\b{col}\s+)NVARCHAR\(450\)", rf"\1NVARCHAR(64)", q, flags=re.I)
-        # Preserve unbounded JSON and descriptive payload columns.
-        for col in ("config_value", "user_json", "raw_json", "description", "old_value", "new_value"):
-            q = re.sub(rf"(\b{col}\s+)NVARCHAR\(450\)", rf"\1NVARCHAR(MAX)", q, flags=re.I)
-        q = re.sub(r"(\bemail\s+)NVARCHAR\(450\)", r"\1NVARCHAR(320)", q, flags=re.I)
-        q = re.sub(r"\bREAL\b", "FLOAT", q, flags=re.I)
-        q = re.sub(r"\bINTEGER\b", "BIGINT", q, flags=re.I)
-        q = re.sub(r"\s+COLLATE\s+NOCASE", " COLLATE Latin1_General_100_CI_AS", q, flags=re.I)
-
-        # SQLite's case-insensitive collation is expressed by SQL Server collation.
-        q = re.sub(r"\s+COLLATE\s+Latin1_General_100_CI_AS(?=\s*(?:,|\)|$))", "", q, flags=re.I)
-        # SQL Server cannot index expressions such as LOWER(email); the target
-        # collation already provides case-insensitive comparisons.
-        q = re.sub(r"CREATE INDEX (\w+) ON (\w+)\(LOWER\((\w+)\)\)", r"CREATE INDEX \1 ON \2(\3)", q, flags=re.I)
-
-        # Convert the one scalar latest-snapshot subquery as well as outer LIMITs.
-        q = re.sub(
-            r"\(SELECT\s+([^()]+?)\s+FROM\s+(\w+)\s+ORDER BY\s+([^()]+?)\s+LIMIT\s+(\d+)\)",
-            lambda m: f"(SELECT TOP ({m.group(4)}) {m.group(1)} FROM {m.group(2)} ORDER BY {m.group(3)})",
-            q, flags=re.I)
-        # SQL Server TOP replaces both fixed and parameterized trailing LIMIT.
-        # Keep the parameter tuple unchanged for LIMIT ? -> TOP (?) conversion.
-        lim_param = re.search(r"\s+LIMIT\s+\?\s*$", q, re.I)
-        if lim_param:
-            q = q[:lim_param.start()]
-            q = re.sub(r"^SELECT\s+", "SELECT TOP (?) ", q, count=1, flags=re.I)
-        else:
-            lim = re.search(r"\s+LIMIT\s+(\d+)\s*$", q, re.I)
-            if lim:
-                n = lim.group(1)
-                q = q[:lim.start()]
-                q = re.sub(r"^SELECT\s+", f"SELECT TOP ({n}) ", q, count=1, flags=re.I)
-
-        # SQL Server does not support GROUP_CONCAT. STRING_AGG is the native equivalent.
-        q = self._replace_group_concat(q)
-
-        # SQLite INSERT OR IGNORE: duplicate-key errors are ignored by execute().
-        q = re.sub(r"^INSERT\s+OR\s+IGNORE\s+INTO", "INSERT INTO", q, flags=re.I)
-
-        # Translate SQLite ON CONFLICT upserts into SQL Server MERGE statements.
-        if re.search(r"\bON\s+CONFLICT\s*\(", q, re.I):
-            q = self._upsert_to_merge(q)
-
-        # OUTPUT captures generated IDs where legacy code uses cursor.lastrowid.
-        if re.match(r"^INSERT\s+INTO\s+(snapshot_runs|config_audit_log)\b", q, re.I) and "OUTPUT INSERTED.id" not in q.upper():
-            q = re.sub(r"\)\s*VALUES", ") OUTPUT INSERTED.id VALUES", q, count=1, flags=re.I)
-        return q, params, None
+        return _translate_sql_cached(sql), params, None
 
     @staticmethod
     def _upsert_to_merge(sql):
@@ -260,7 +276,7 @@ class SQLServerConnection:
         cur = self.raw.cursor()
         try:
             try:
-                cur.timeout = max(5, int(os.getenv("JSW_SQLSERVER_QUERY_TIMEOUT", "60")))
+                cur.timeout = _QUERY_TIMEOUT_SECONDS
             except Exception:
                 pass
             cur.execute(translated, tuple(params or ()))
@@ -310,14 +326,14 @@ class SQLServerConnection:
             return Cursor(self.raw, CountCursor())
         cur = self.raw.cursor()
         try:
-            cur.timeout = max(5, int(os.getenv("JSW_SQLSERVER_QUERY_TIMEOUT", "60")))
+            cur.timeout = _QUERY_TIMEOUT_SECONDS
         except Exception:
             pass
         translated, _, special = self._translate(sql, ())
         if special is not None:
             raise DatabaseError("executemany is not supported for metadata statements")
         try:
-            if os.getenv("JSW_SQLSERVER_FAST_EXECUTEMANY", "1").lower() in {"1", "true", "yes", "on"}:
+            if _FAST_EXECUTEMANY:
                 try:
                     cur.fast_executemany = True
                 except Exception:
@@ -365,14 +381,18 @@ def _connection_string():
             "SQL Server is selected but JSW_SQLSERVER_HOST and JSW_SQLSERVER_DATABASE are blank. "
             "Ask IT to configure the server-side .env file."
         )
-    try:
-        port_number = int(port)
-    except (TypeError, ValueError) as exc:
-        raise DatabaseConfigurationError("JSW_SQLSERVER_PORT must be an integer between 1 and 65535.") from exc
-    if not 1 <= port_number <= 65535:
-        raise DatabaseConfigurationError("JSW_SQLSERVER_PORT must be an integer between 1 and 65535.")
-    # ODBC SQL Server uses host,port syntax (comma, not colon).
-    server_endpoint = f"{server},{port_number}"
+    if "\\" in server and not port:
+        # Named SQL Server instance (e.g. localhost\SQLEXPRESS) resolved via SQL Browser.
+        server_endpoint = server
+    else:
+        try:
+            port_number = int(port)
+        except (TypeError, ValueError) as exc:
+            raise DatabaseConfigurationError("JSW_SQLSERVER_PORT must be an integer between 1 and 65535.") from exc
+        if not 1 <= port_number <= 65535:
+            raise DatabaseConfigurationError("JSW_SQLSERVER_PORT must be an integer between 1 and 65535.")
+        # ODBC SQL Server uses host,port syntax (comma, not colon).
+        server_endpoint = f"{server},{port_number}"
     encrypt = os.getenv("JSW_SQLSERVER_ENCRYPT", "yes").strip().lower()
     trust_cert = os.getenv("JSW_SQLSERVER_TRUST_CERT", "no").strip().lower()
     if encrypt != "yes":
@@ -429,10 +449,6 @@ def _get_engine():
 
 def connect():
     backend = os.getenv("JSW_DATABASE_BACKEND", "sqlserver").strip().lower()
-    if backend == "sqlite":
-        # Test suite only. The tests package is not part of the production deployment.
-        from tests.sqlite_backend import connect as test_connect
-        return test_connect()
     if backend != "sqlserver":
         raise DatabaseConfigurationError("JSW_DATABASE_BACKEND must be sqlserver.")
     try:
@@ -441,3 +457,19 @@ def connect():
         raise
     except Exception as exc:
         raise DatabaseError(f"Unable to acquire SQL Server connection: {exc}") from exc
+
+
+@contextmanager
+def db():
+    """Yield a request-scoped database connection with commit/rollback safety."""
+    conn = connect()
+    try:
+        yield conn
+        if getattr(conn, "in_transaction", False):
+            conn.commit()
+    except Exception:
+        if getattr(conn, "in_transaction", False):
+            conn.rollback()
+        raise
+    finally:
+        conn.close()

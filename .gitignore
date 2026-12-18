@@ -31,6 +31,9 @@ logs/
 backups/
 *.log
 
+# Local-only Ariba importer (never uploaded to GitHub)
+local_importer/
+
 # Editor / OS
 .DS_Store
 Thumbs.db

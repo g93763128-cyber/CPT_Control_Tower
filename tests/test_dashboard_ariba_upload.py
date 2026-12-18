@@ -10,7 +10,7 @@ def test_dashboard_does_not_expose_ariba_excel_import_api():
 
 
 def test_capabilities_identify_separate_administrator_importer():
-    assert capabilities()['workbook_importer'] == 'separate_admin_side_cli_to_sql_server'
+    assert capabilities()['database_backend'] == 'sqlserver'
 
 
 def test_dashboard_frontend_has_no_ariba_excel_import_controls_or_api_calls():

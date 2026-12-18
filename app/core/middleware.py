@@ -4,6 +4,7 @@ import os
 import re
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from app.core.config import settings
 from app.core.logging_config import logger
 
 async def request_safety_middleware(request: Request, call_next):
@@ -19,7 +20,7 @@ async def request_safety_middleware(request: Request, call_next):
     response.headers['X-Frame-Options'] = 'DENY'
     response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
     response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
-    if os.getenv('JSW_COOKIE_SECURE', '1').strip().lower() in {'1', 'true', 'yes', 'on'}:
+    if settings.cookie_secure:
         response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
     if request.url.path.startswith('/api/') or request.url.path == '/' or request.url.path.startswith('/static/'):
         response.headers['Cache-Control'] = 'private, no-store'

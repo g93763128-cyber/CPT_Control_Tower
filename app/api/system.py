@@ -13,7 +13,7 @@ def liveness():
 @router.get("/health/ready")
 def readiness():
     # Import lazily to avoid circular initialization; a failed DB check returns 503.
-    from app.legacy import db
+    from app.database.sqlserver import db
     try:
         with db() as conn:
             conn.execute("SELECT 1").fetchone()
@@ -31,14 +31,16 @@ def readiness():
 @router.get("/api/system/capabilities")
 def capabilities():
     return {"environment": settings.environment, "plant_groups": {k: list(v) for k, v in PLANT_GROUPS.items()},
-            "supply_pr_prefixes": list(SUPPLY_PR_PREFIXES), "workbook_importer": "separate_admin_side_cli_to_sql_server",
+            "supply_pr_prefixes": list(SUPPLY_PR_PREFIXES), "database_backend": "sqlserver",
+            "auth_provider": settings.auth_provider,
             "department_mapping_status": "awaiting_user_approved_master_mapping"}
 
 
 @router.get("/api/system/version")
 def system_version():
     """Expose deployed application and SQL schema versions for diagnostics."""
-    from app.legacy import BUILD_ID, db
+    from app.database.sqlserver import db
+    from app.legacy import BUILD_ID
     try:
         with db() as conn:
             from app.database.migrations import assert_schema_current

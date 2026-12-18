@@ -18,13 +18,20 @@ BASE_DIR = Path(__file__).resolve().parent
 def load_environment() -> None:
     try:
         from dotenv import load_dotenv
-        load_dotenv(BASE_DIR / ".env", override=True)
+        # Service-manager environment variables take precedence over the file.
+        load_dotenv(BASE_DIR / ".env", override=False)
     except ImportError:
         pass
 
 
 def main() -> int:
     load_environment()
+    from app.core.config import validate_production_settings
+    try:
+        validate_production_settings()
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(description="JSW PR-to-PO Control Tower")
     parser.add_argument("--host", default=os.getenv("JSW_BIND_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.getenv("JSW_BIND_PORT", "8000")))
@@ -49,8 +56,8 @@ def main() -> int:
     print("Starting JSW PR-to-PO Control Tower")
     print(f"Bind address: {args.host}:{args.port}")
     print("Concurrency: one ASGI process with request thread-pool")
-    print("Workbook importer: separate administrator-side utility (not part of dashboard UI)")
-    print("Database: Microsoft SQL Server (configured by IT in the private .env)")
+    print("Database: Microsoft SQL Server (configured in .env)")
+    print(f"Auth provider: {os.getenv('JSW_AUTH_PROVIDER', 'local' if not production else 'ldap')}")
     uvicorn.run(
         "app.main:app",
         host=args.host,

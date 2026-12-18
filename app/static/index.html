@@ -40,6 +40,7 @@
     <a href="#movement" data-tab="movement"><span class="navicon">↗</span><span>Movement Tracker</span></a>
     <a href="#ownership" data-tab="ownership"><span class="navicon">◉</span><span>Vertical &amp; Owners</span></a>
     <a href="#storage" data-tab="storage"><span class="navicon">▦</span><span>Department (Str. Loc.)</span></a>
+    <a href="#emergency" data-tab="emergency"><span class="navicon">⚡</span><span>Emergency Cases</span></a>
     <a href="#settings" data-tab="settings"><span class="navicon">⚙</span><span>Settings</span></a>
   </nav>
   <div class="sidebar-wave"></div><div class="sidebar-footer">© 2026 <a href="mailto:gourav.kulaste@jsw.in">gourav.kulaste@jsw.in</a><br>All rights reserved.</div>
@@ -77,7 +78,6 @@
 <section class="panel"><div class="toolbar"><div><h3>Priority Action Center</h3><div class="desc">High-value PRs, overdue tasks and cases with no movement in the weekly comparison</div><div class="smallnote" id="priorityScopeLabel">All departments in current dashboard scope</div></div><span class="tag" id="stagnantCount">Checking…</span></div><h4 style="margin:8px 0;color:#092b4c">High-value pending PRs</h4><div class="tablewrap"><table><thead><tr><th>PR</th><th>PR Creator Name</th><th>PR Value</th><th>Vertical</th><th>Department</th><th>Stage</th><th>Owner</th></tr></thead><tbody id="priorityRows"><tr><td colspan="6" class="empty">Loading priority cases…</td></tr></tbody></table></div></section>
 <section class="panel"><h3>Pending PRs by assigned vertical</h3><div class="desc">Distinct pending PRs · one latest active stage per PR</div><div id="verticalBars" class="bars"></div><div id="verticalPoRows" class="vertical-summary-grid"></div><div class="smallnote">Each pending PR is assigned once using its latest active workflow stage. If the three mapped vertical totals are below Pending PRs, the difference represents stages requiring mapping review.</div></section>
 </div>
-<section class="panel" id="dataQualityReport"><div class="toolbar"><div><h3>Data Quality Report</h3><div class="desc">Data exceptions in the current authorized dashboard scope. Department users see only their assigned department records.</div></div><button class="btn secondary" type="button" id="refreshQualityBtn">Refresh report</button></div><div class="bars" id="qualitySummary"><div class="empty">Loading data quality checks…</div></div><div class="tablewrap" style="margin-top:12px"><table><thead><tr><th>PR Number</th><th>Workflow Stage</th><th>Task Owner</th><th>Department / Storage Location</th></tr></thead><tbody id="qualityRows"><tr><td colspan="4" class="empty">Loading exceptions…</td></tr></tbody></table></div><div class="smallnote" id="qualityScopeNote">Report is restricted by your assigned department access.</div></section>
 <div class="grid2">
 <section class="panel"><h3>Workflow bottlenecks</h3><div class="desc">Distinct pending PRs · each PR assigned once to its latest active stage</div><div id="stageBars" class="bars"></div></section>
 <section class="panel"><h3>TAT distribution</h3><div class="desc">Distinct pending PRs grouped into one TAT bucket per PR</div><div id="tatBars" class="bars"></div></section>
@@ -94,7 +94,7 @@
  </div>
  <div class="movement-filter-actions"><button class="btn" id="compareSelectedBtn">Apply filters & compare</button><button class="btn secondary" id="weeklyExportBtn">Export follow-up Excel</button><button class="btn secondary" id="clearCompareBtn">Clear filters</button></div>
 </div><div id="movementSummary" class="empty">Loading comparison…</div><div id="movementTable"></div></section>
-<section id="ownership"><section class="panel"><div class="toolbar"><div><h3>Vertical-wise owner workload</h3><div class="desc">Headline KPI cards remain overall for the selected Supply PR population. Each pending PR is counted once under its latest active workflow stage and current task owner. Owner totals reconcile to the Pending PR KPI.</div></div><button class="btn secondary" id="exportAllVerticalsBtn" type="button">Export CPT + GBS + COMMERCIAL Excel</button></div><div class="smallnote" style="margin:0 0 10px">Exports the complete ongoing PR workload for all three workflow verticals using the currently applied dashboard filters. The workbook contains an overall sheet and separate sheets for each vertical.</div><div id="verticalOwnerPanels" class="vertical-owner-grid"></div><div id="ownerReconcileNote" class="smallnote" style="margin-top:10px"></div></section>
+<section id="ownership"><section class="panel"><div class="toolbar vertical-export-toolbar"><div><h3>Vertical-wise owner workload</h3><div class="desc">Headline KPI cards remain overall for the selected Supply PR population. Each pending PR is counted once under its latest active workflow stage and current task owner. Owner totals reconcile to the Pending PR KPI.</div></div><div class="vertical-export-bar" role="group" aria-label="Export vertical Excel reports"><button class="btn secondary" id="exportCptVerticalBtn" type="button">CPT Excel</button><button class="btn secondary" id="exportGbsVerticalBtn" type="button">GBS Excel</button><button class="btn secondary" id="exportCommercialVerticalBtn" type="button">COMMERCIAL Excel</button><button class="btn" id="exportAllVerticalsBtn" type="button">All Verticals Excel</button></div></div><div class="smallnote" style="margin:0 0 12px">Export pending PRs and task owners for an individual vertical or download all three in one workbook using the currently applied dashboard filters.</div><div id="verticalOwnerPanels" class="vertical-owner-grid"></div><div id="ownerReconcileNote" class="smallnote" style="margin-top:10px"></div></section>
 <section class="panel owner-drilldown-panel" id="ownerDrilldownPanel" hidden>
  <div class="toolbar">
   <div><h3 id="ownerDrilldownTitle">Owner PR workload</h3><div class="desc" id="ownerDrilldownMeta">PRs assigned to the selected workflow owner.</div></div>
@@ -103,10 +103,57 @@
  <div class="owner-drilldown-status" id="ownerDrilldownStatus" aria-live="polite"></div>
  <div class="tablewrap"><table><thead><tr><th>PR Number</th><th>PR Value</th><th>PR Creator</th><th>Plant / Location</th><th>Current Stage</th><th>TAT</th><th>Status</th></tr></thead><tbody id="ownerDrilldownRows"></tbody></table></div>
  <div class="toolbar owner-drilldown-pager"><span id="ownerDrilldownPageInfo" class="smallnote"></span><div><button class="btn secondary" id="ownerDrilldownPrev" type="button" disabled>Previous</button> <button class="btn secondary" id="ownerDrilldownNext" type="button" disabled>Next</button></div></div>
-</section><section class="panel"><div class="toolbar"><div><h3>Pending PRs by PR Creator</h3><div class="desc">Overall distinct pending PRs per creator · same filters and PO exclusion as the Pending PR KPI</div><div class="smallnote" id="creatorReportSelection">Select a creator bar to open their PR list and enable the creator-wise Excel report.</div></div><button class="btn secondary" id="creatorReportExportBtn" disabled>Export creator report Excel</button></div><div id="creatorBars" class="bars"></div></section><section class="panel"><h3>Oldest pending PRs</h3><div class="desc">Highest TAT days in the selected report and filters</div><div class="tablewrap"><table><thead><tr><th>PR</th><th>PR Creator Name</th><th>TAT days</th><th>Plant</th><th>Sourcing</th><th>Stage</th><th>Task owner</th></tr></thead><tbody id="oldestRows"></tbody></table></div></section></section>
+</section><section class="panel"><div class="toolbar"><div><h3>Pending PRs by PR Creator</h3><div class="desc">Overall distinct pending PRs per creator · same filters and PO exclusion as the Pending PR KPI</div><div class="smallnote" id="creatorReportSelection">Select a creator bar to view their PRs here and enable the creator-wise Excel report.</div></div><div style="display:flex;gap:8px;align-items:center"><button class="btn secondary" id="clearCreatorSelectionBtn" type="button" hidden>Clear selection</button><button class="btn secondary" id="creatorReportExportBtn" disabled>Export creator report Excel</button></div></div><div id="creatorBars" class="bars"></div><div id="creatorDrilldownPanel" hidden style="margin-top:16px;padding-top:14px;border-top:1px solid #e5ebf1"><div class="smallnote" id="creatorDrilldownStatus" style="margin-bottom:8px">Loading matching PRs…</div><div class="tablewrap"><table><thead><tr><th>PR Number</th><th>PR Value</th><th>Business / Plant</th><th>Current Stage</th><th>Workflow Vertical</th><th>Task Owner</th><th>TAT Days</th><th>Status</th></tr></thead><tbody id="creatorDrilldownRows"></tbody></table></div></div></section><section class="panel"><h3>Oldest pending PRs</h3><div class="desc">Highest TAT days in the selected report and filters</div><div class="tablewrap"><table><thead><tr><th>PR</th><th>PR Creator Name</th><th>TAT days</th><th>Plant</th><th>Sourcing</th><th>Stage</th><th>Task owner</th></tr></thead><tbody id="oldestRows"></tbody></table></div></section></section>
 </section>
 <section class="panel" id="tracker"><div class="toolbar"><div><h3>PR Master Tracker</h3><div class="desc">One row per PR. Multiple active task rows are shown as combined stage/owner values; open a PR for task-level details and report history.</div></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><select id="sortBy" style="min-width:210px"><option value="value_desc">Highest PR value first</option><option value="value_asc">Lowest PR value first</option><option value="tat_desc">Highest TAT first</option><option value="tat_asc">Lowest TAT first</option><option value="pr_asc">PR number ascending</option><option value="pr_desc">PR number descending</option></select><button class="btn" id="exportExcelBtn">Download Excel Report</button></div></div><div class="smallnote" style="margin:6px 0 10px">Downloads a presentation-ready Excel report with formatted headers, filters, readable columns, date and value formats.</div><div class="searchrow"><textarea id="search" rows="2" spellcheck="false" placeholder="Paste one or multiple PR numbers here (comma, space, tab or new line separated). You can also search Project ID, RFQ, PR creator, project owner, task owner or Department…"></textarea><button class="btn" id="searchBtn">Search PRs</button><button class="btn secondary" id="resetBtn">Clear filters</button><div class="search-hint">Multiple PR search: copy a PR number column from Excel and paste it here. <label id="searchAllCreatorsControl" style="display:none;align-items:center;gap:6px;margin-left:10px;font-size:11px"><input id="searchAllCreators" type="checkbox" style="width:auto"> Search outside default PR creator list for this query</label></div></div><div class="tablewrap search-results-wrap"><table class="search-results"><thead><tr><th>PR number</th><th>PR value</th><th>PR creator</th><th>Business / Plant</th><th>Current stage</th><th>Workflow vertical</th><th>Task owner / PO creator (separate from PR creator)</th><th>TAT Days</th><th>PO status / number</th></tr></thead><tbody id="records"><tr><td colspan="9" class="empty">Loading…</td></tr></tbody></table></div><div class="statusline"><span id="pageInfo">—</span><span id="resultCount">—</span></div><div class="toolbar" style="margin-top:10px"><button class="btn secondary" id="prevBtn">Previous</button><button class="btn secondary" id="nextBtn">Next</button></div></section>
 
+<section class="panel" id="emergency">
+ <div class="toolbar">
+  <div>
+   <h3>Emergency Cases (FY 26–27)</h3>
+   <div class="desc">Emergency procurement PRs, PO status, and vendor details. Department users see only their assigned department records.</div>
+  </div>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+   <button class="btn secondary" id="refreshEmergencyBtn" type="button">Refresh</button>
+   <button class="btn" id="exportEmergencyBtn" type="button">Export Excel</button>
+  </div>
+ </div>
+ <div class="kpis" style="margin:12px 0 16px">
+  <div class="kpi"><div class="name">TOTAL EMERGENCY PRs</div><div class="num" id="emergencyTotal">—</div><div class="note">All emergency records in scope</div></div>
+  <div class="kpi"><div class="name">COMPLETED / PO RELEASED</div><div class="num" id="emergencyCompleted" style="color:#16804b">—</div><div class="note">Completed emergency PRs</div></div>
+  <div class="kpi"><div class="name">OPEN / IN PROGRESS</div><div class="num" id="emergencyPending" style="color:#b45309">—</div><div class="note">Pending commercial / clarification / other</div></div>
+  <div class="kpi"><div class="name">TOTAL VALUE</div><div class="num" id="emergencyValue">—</div><div class="note">Combined PR item value</div></div>
+ </div>
+ <div class="emergency-filters" style="display:grid;grid-template-columns:minmax(220px,2fr) minmax(160px,1fr) minmax(160px,1fr) auto;gap:10px;margin-bottom:12px;align-items:center">
+  <input id="emergencySearch" type="text" placeholder="Search PR, Tracking No, Material, Vendor, PO, Creator…" style="width:100%">
+  <select id="emergencyDepartment" style="width:100%"><option value="">All Departments</option></select>
+  <select id="emergencyStatus" style="width:100%"><option value="">All Statuses</option></select>
+  <div style="display:flex;gap:8px;align-items:center">
+   <button class="btn" id="applyEmergencyBtn" type="button">Apply</button>
+   <button class="btn secondary" id="clearEmergencyBtn" type="button">Clear</button>
+  </div>
+ </div>
+ <div class="smallnote" id="emergencyMeta" style="margin-bottom:8px">Open Emergency Cases to load records…</div>
+ <div class="tablewrap search-results-wrap">
+  <table class="search-results">
+   <thead>
+    <tr>
+     <th>S.No</th>
+     <th>Tracking / PR No</th>
+     <th>PR Creator / Date</th>
+     <th>Department / Storage Loc.</th>
+     <th>Material &amp; Description</th>
+     <th>Qty</th>
+     <th>PR Value</th>
+     <th>PO No / Status / Date</th>
+     <th>Vendor</th>
+     <th>Current Status</th>
+    </tr>
+   </thead>
+   <tbody id="emergencyRows"><tr><td colspan="10" class="empty">Loading…</td></tr></tbody>
+  </table>
+ </div>
+</section>
 <section class="panel supply-admin" id="settings">
   <div class="admin-heading">
     <div><div class="eyebrow">SUPER ADMINISTRATION · SUPPLY ONLY</div><h2>Supply Administration Centre</h2>
