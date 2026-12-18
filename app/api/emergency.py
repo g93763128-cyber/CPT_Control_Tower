@@ -62,9 +62,9 @@ def _query_emergency_cases(
     if q.strip():
         like = f"%{q.strip()}%"
         where.append(
-            "(pr_number LIKE ? OR tracking_number LIKE ? OR pr_creator_name LIKE ? "
+            "(pr LIKE ? OR prr LIKE ? OR pr_creator_name LIKE ? "
             "OR requisitioner_name LIKE ? OR storage_location LIKE ? OR department LIKE ? "
-            "OR material LIKE ? OR material_description LIKE ? OR po_number LIKE ? "
+            "OR material_code LIKE ? OR material_description LIKE ? OR po_number LIKE ? "
             "OR vendor_name LIKE ? OR current_status LIKE ?)"
         )
         args.extend([like] * 11)
@@ -74,9 +74,9 @@ def _query_emergency_cases(
         all_rows = [
             dict(r)
             for r in c.execute(
-                f"""SELECT id, s_no, tracking_number, pr_number, pr_creator_name, pr_date,
+                f"""SELECT id, s_no, prr, pr, pr_creator_name, prr_date,
                            pr_release_date, requisitioner_name, storage_location, department,
-                           material, material_description, pr_qty, total_pr_value, po_number,
+                           material_code, material_description, pr_qty, pr_value, po_number,
                            po_status, po_date, vendor, vendor_name, plant, purchase_group,
                            current_status, updated_at
                     FROM emergency_cases
@@ -114,7 +114,7 @@ def _query_emergency_cases(
     total = len(all_rows)
     completed = sum(1 for r in all_rows if str(r.get("current_status") or "").strip().casefold() == "completed")
     pending = total - completed
-    total_value = sum(float(r.get("total_pr_value") or 0) for r in all_rows)
+    total_value = sum(float(r.get("pr_value") or 0) for r in all_rows)
     safe_offset = max(0, offset)
     safe_limit = min(max(1, limit), 10000)
 
@@ -156,15 +156,15 @@ def export_emergency_cases_xlsx(
     ws = wb.active
     ws.title = "Emergency Cases"
     headers = [
-        "S.No", "Tracking Number", "PR Number", "PR Creator Name", "PR Date", "PR Release Date",
-        "Requisitioner Name", "Department", "Storage Location", "Material", "Material Description",
-        "PR Qty", "Total PR Value", "PO Number", "PO Status", "Order Date", "Vendor", "Vendor Name",
+        "S.No", "PRR", "PR", "PR Creator Name", "PRR Date", "PR Release Date",
+        "Requisitioner Name", "Department", "Storage Location", "Material Code", "Material Description",
+        "PR Qty", "PR Value", "PO Number", "PO Status", "PO Date", "Vendor", "Vendor Name",
         "Plant", "Purchase Group", "Current Status",
     ]
     keys = [
-        "s_no", "tracking_number", "pr_number", "pr_creator_name", "pr_date", "pr_release_date",
-        "requisitioner_name", "department", "storage_location", "material", "material_description",
-        "pr_qty", "total_pr_value", "po_number", "po_status", "po_date", "vendor", "vendor_name",
+        "s_no", "prr", "pr", "pr_creator_name", "prr_date", "pr_release_date",
+        "requisitioner_name", "department", "storage_location", "material_code", "material_description",
+        "pr_qty", "pr_value", "po_number", "po_status", "po_date", "vendor", "vendor_name",
         "plant", "purchase_group", "current_status",
     ]
     ws.append([_excel_safe("JSW STEEL | EMERGENCY CASES TRACKER")])

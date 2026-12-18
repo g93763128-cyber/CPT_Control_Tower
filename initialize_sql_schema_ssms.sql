@@ -92,18 +92,18 @@ BEGIN TRY
     CREATE TABLE dbo.emergency_cases (
         id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
         s_no BIGINT NULL,
-        tracking_number NVARCHAR(64) NULL,
-        pr_number NVARCHAR(64) NULL,
+        prr NVARCHAR(64) NULL,
+        pr NVARCHAR(64) NULL,
         pr_creator_name NVARCHAR(450) NULL,
-        pr_date NVARCHAR(64) NULL,
+        prr_date NVARCHAR(64) NULL,
         pr_release_date NVARCHAR(64) NULL,
         requisitioner_name NVARCHAR(450) NULL,
         storage_location NVARCHAR(450) NULL,
         department NVARCHAR(450) NULL,
-        material NVARCHAR(64) NULL,
+        material_code NVARCHAR(64) NULL,
         material_description NVARCHAR(MAX) NULL,
         pr_qty FLOAT NULL,
-        total_pr_value FLOAT NULL,
+        pr_value FLOAT NULL,
         po_number NVARCHAR(64) NULL,
         po_status NVARCHAR(450) NULL,
         po_date NVARCHAR(64) NULL,
@@ -214,7 +214,7 @@ BEGIN TRY
     IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.po_records') AND name=N'idx_po_snapshot_biz_pr')
         CREATE INDEX idx_po_snapshot_biz_pr ON dbo.po_records(snapshot_id,business,pr_number);
     IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.emergency_cases') AND name=N'idx_emergency_pr')
-        CREATE INDEX idx_emergency_pr ON dbo.emergency_cases(pr_number);
+        CREATE INDEX idx_emergency_pr ON dbo.emergency_cases(pr);
     IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.emergency_cases') AND name=N'idx_emergency_dept')
         CREATE INDEX idx_emergency_dept ON dbo.emergency_cases(department);
     IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.emergency_cases') AND name=N'idx_emergency_status')

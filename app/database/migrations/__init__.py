@@ -38,6 +38,7 @@ MIGRATIONS = (
     _migration(3, "fix_cs_hsm_inst_department_to_sms1", "app.database.migrations.versions.v0003_fix_cs_hsm_inst_department"),
     _migration(4, "drop_unused_nfa_denied_cases_table", "app.database.migrations.versions.v0004_drop_nfa_denied_cases"),
     _migration(5, "add_emergency_cases_table", "app.database.migrations.versions.v0005_emergency_cases_table"),
+    _migration(6, "rename_emergency_case_source_columns", "app.database.migrations.versions.v0006_rename_emergency_case_columns"),
 )
 CURRENT_SCHEMA_VERSION = max((migration.version for migration in MIGRATIONS), default=0)
 

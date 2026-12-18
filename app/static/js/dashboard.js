@@ -594,20 +594,23 @@ window.loadEmergencyCases=async function(){
    const done=String(r.current_status||'').trim().toLowerCase()==='completed';
    return `<tr>
     <td>${esc(r.s_no??'—')}</td>
-    <td><b>${esc(r.pr_number||'—')}</b><small class="cell-sub">Trk: ${esc(r.tracking_number||'—')}</small></td>
-    <td>${esc(r.pr_creator_name||'—')}<small class="cell-sub">${esc(r.pr_date||'—')}</small></td>
+    <td>${esc(r.prr||'—')}</td>
+    <td><b>${esc(r.pr||'—')}</b></td>
+    <td>${esc(r.pr_creator_name||'—')}<small class="cell-sub">${esc(r.prr_date||'—')}</small></td>
+    <td>${esc(r.pr_release_date||'—')}</td>
+    <td>${esc(r.requisitioner_name||'—')}</td>
     <td><b>${esc(r.department||'Unmapped')}</b><small class="cell-sub">${esc(r.storage_location||'—')} · Plant ${esc(r.plant||'—')}</small></td>
-    <td class="pr-description-cell"><b>${esc(r.material||'—')}</b><small class="cell-sub">${esc(r.material_description||'—')}</small></td>
+    <td class="pr-description-cell"><b>${esc(r.material_code||'—')}</b><small class="cell-sub">${esc(r.material_description||'—')}</small></td>
     <td>${r.pr_qty!=null?fmt(r.pr_qty):'—'}</td>
-    <td><b>${money(r.total_pr_value||0)}</b></td>
+    <td><b>${money(r.pr_value||0)}</b></td>
     <td>${r.po_number?`<b>${esc(r.po_number)}</b><small class="cell-sub">${esc(r.po_status||'')} ${r.po_date?'· '+esc(r.po_date):''}</small>`:(esc(r.po_status||'—'))}</td>
     <td>${r.vendor_name?`${esc(r.vendor_name)}<small class="cell-sub">${esc(r.vendor||'')}</small>`:'—'}</td>
     <td><span class="tag ${done?'ok':''}">${esc(r.current_status||'—')}</span></td>
    </tr>`;
-  }).join(''):'<tr><td colspan="10" class="empty">No emergency cases found in your authorized scope.</td></tr>';
+  }).join(''):'<tr><td colspan="13" class="empty">No emergency cases found in your authorized scope.</td></tr>';
  }catch(e){
   if(metaEl)metaEl.textContent='Unable to load emergency cases.';
-  rowsEl.innerHTML='<tr><td colspan="10" class="empty">Unable to load emergency cases.</td></tr>';
+  rowsEl.innerHTML='<tr><td colspan="13" class="empty">Unable to load emergency cases.</td></tr>';
  }
 };
 if($('applyEmergencyBtn'))$('applyEmergencyBtn').onclick=()=>window.loadEmergencyCases();

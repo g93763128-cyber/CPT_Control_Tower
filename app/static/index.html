@@ -125,7 +125,7 @@
   <div class="kpi"><div class="name">TOTAL VALUE</div><div class="num" id="emergencyValue">—</div><div class="note">Combined PR item value</div></div>
  </div>
  <div class="emergency-filters" style="display:grid;grid-template-columns:minmax(220px,2fr) minmax(160px,1fr) minmax(160px,1fr) auto;gap:10px;margin-bottom:12px;align-items:center">
-  <input id="emergencySearch" type="text" placeholder="Search PR, Tracking No, Material, Vendor, PO, Creator…" style="width:100%">
+  <input id="emergencySearch" type="text" placeholder="Search PR, PRR, Material Code, Vendor, PO, Creator…" style="width:100%">
   <select id="emergencyDepartment" style="width:100%"><option value="">All Departments</option></select>
   <select id="emergencyStatus" style="width:100%"><option value="">All Statuses</option></select>
   <div style="display:flex;gap:8px;align-items:center">
@@ -139,18 +139,21 @@
    <thead>
     <tr>
      <th>S.No</th>
-     <th>Tracking / PR No</th>
-     <th>PR Creator / Date</th>
+     <th>PRR</th>
+     <th>PR</th>
+     <th>PR Creator / PRR Date</th>
+     <th>PR Release Date</th>
+     <th>Requisitioner</th>
      <th>Department / Storage Loc.</th>
-     <th>Material &amp; Description</th>
-     <th>Qty</th>
+     <th>Material Code &amp; Description</th>
+     <th>PR Qty</th>
      <th>PR Value</th>
      <th>PO No / Status / Date</th>
      <th>Vendor</th>
      <th>Current Status</th>
     </tr>
    </thead>
-   <tbody id="emergencyRows"><tr><td colspan="10" class="empty">Loading…</td></tr></tbody>
+   <tbody id="emergencyRows"><tr><td colspan="13" class="empty">Loading…</td></tr></tbody>
   </table>
  </div>
 </section>
