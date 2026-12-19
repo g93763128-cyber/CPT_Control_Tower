@@ -1018,10 +1018,11 @@ html,body{max-width:100vw;overflow-x:hidden}
 .sidebar-logo img{width:100%!important;max-width:100%!important}
 .sidebar-brand{padding:14px 20px 16px!important}
 .sidebar-rule{margin:0 18px 18px!important}
-.topbar{left:var(--sidebar-w)!important;right:0!important;top:0!important;bottom:auto!important;width:auto!important;min-height:76px!important;height:auto!important;padding:10px clamp(14px,1.8vw,28px)!important;gap:10px;flex-wrap:wrap}
+.topbar{left:var(--sidebar-w)!important;right:0!important;top:0!important;bottom:auto!important;width:auto!important;min-height:66px!important;height:auto!important;padding:8px clamp(14px,1.8vw,28px)!important;gap:10px;flex-wrap:wrap}
 .topbar-title{min-width:0}
 .topbar-right{flex-wrap:wrap;justify-content:flex-end}
-main{margin:0 0 0 var(--sidebar-w)!important;width:calc(100% - var(--sidebar-w))!important;max-width:100%!important;min-width:0!important;padding:96px clamp(12px,1.8vw,24px) 24px!important}
+main{margin:0 0 0 var(--sidebar-w)!important;width:calc(100% - var(--sidebar-w))!important;max-width:100%!important;min-width:0!important;padding:76px clamp(12px,1.8vw,24px) 24px!important}
+.coverage-banner{margin-top:0!important}
 .panel,.kpi,.filter-field,.quick-box,.vertical-owner-card,.admin-field{min-width:0;max-width:100%}
 .filters{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))!important}
 .kpis{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))!important}
@@ -1047,12 +1048,54 @@ main{margin:0 0 0 var(--sidebar-w)!important;width:calc(100% - var(--sidebar-w))
   .emergency-filters{grid-template-columns:1fr!important}
 }
 
-/* Emergency Cases table formatting: stacked sub-labels and clean column fit */
-.search-results .cell-sub,.cell-sub{display:block;color:#6d8299;font-size:10.5px;line-height:1.35;margin-top:3px;overflow-wrap:anywhere}
-#view-emergency .search-results{min-width:980px;width:100%}
-#view-emergency .search-results th,#view-emergency .search-results td{vertical-align:top;padding:9px 10px;white-space:normal}
-#view-emergency .search-results td:first-child,#view-emergency .search-results th:first-child{width:48px;text-align:center;white-space:nowrap}
-#view-emergency .search-results td:nth-child(6),#view-emergency .search-results th:nth-child(6),
-#view-emergency .search-results td:nth-child(7),#view-emergency .search-results th:nth-child(7){white-space:nowrap;text-align:right}
-#view-emergency .search-results .pr-description-cell{min-width:180px;max-width:270px;line-height:1.35}
-#view-emergency .search-results td:last-child,#view-emergency .search-results th:last-child{white-space:nowrap}
+/* Emergency Cases table formatting: executive styling, clear hierarchy, and clean column fit */
+.search-results .cell-sub,.cell-sub{display:block;color:#667d96;font-size:10.5px;line-height:1.35;margin-top:3px;overflow-wrap:anywhere}
+#view-emergency .search-results{min-width:1180px;width:100%;font-size:12px}
+#view-emergency .search-results thead th{background:#e7f0fb;color:#0a3562;font-size:10px;font-weight:800;letter-spacing:.45px;border-bottom:2px solid #bfd6ee;padding:11px 10px;white-space:nowrap;text-align:left}
+#view-emergency .search-results tbody td{vertical-align:top;padding:10px;border-bottom:1px solid #e6edf5;color:#17324d;white-space:normal}
+#view-emergency .search-results tbody tr:nth-child(even) td{background:#f9fbfe}
+#view-emergency .search-results tbody tr:hover td{background:#edf5ff}
+#view-emergency .search-results th:first-child,#view-emergency .search-results td:first-child{width:46px;text-align:center;color:#667d96;white-space:nowrap}
+#view-emergency .search-results .emg-prr{white-space:nowrap;font-variant-numeric:tabular-nums;color:#4f6882}
+#view-emergency .search-results .emg-pr b{color:#0866d9;font-weight:800;white-space:nowrap;font-variant-numeric:tabular-nums}
+#view-emergency .search-results .emg-date{white-space:nowrap;font-variant-numeric:tabular-nums;color:#395572}
+#view-emergency .emg-dept-pill{display:inline-block;padding:2px 8px;border-radius:12px;background:#eaf2fc;color:#0a4e98;font-weight:750;font-size:11px;white-space:nowrap}
+#view-emergency .search-results .pr-description-cell{min-width:190px;max-width:270px;line-height:1.35}
+#view-emergency .search-results th:nth-child(9),#view-emergency .search-results td.emg-num,
+#view-emergency .search-results th:nth-child(10),#view-emergency .search-results td.emg-val{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+#view-emergency .search-results td.emg-val b{color:#062b57;font-weight:800}
+#view-emergency .search-results .emg-po{color:#0a4e98;font-variant-numeric:tabular-nums}
+#view-emergency .search-results th:last-child,#view-emergency .search-results td:last-child{white-space:nowrap;text-align:center}
+
+/* Employee Access Management: searchable toolbar, scrollable table for 80+ users, remove button */
+.admin-user-toolbar{display:grid;grid-template-columns:minmax(220px,2fr) minmax(150px,1fr) minmax(140px,1fr) auto auto;gap:8px;align-items:center;margin:14px 0 8px}
+.admin-users-scroll{max-height:430px;overflow:auto}
+.admin-users-scroll thead th{position:sticky;top:0;z-index:2}
+.btn.danger{background:#fff0ef;color:#b42318;border:1px solid #f0c2be}
+.btn.danger:hover:not(:disabled){background:#fde2e0;border-color:#d98c85}
+@media(max-width:900px){.admin-user-toolbar{grid-template-columns:1fr 1fr}}
+
+/* Balanced, compact executive layout for PR Movement Tracker & PR Master Tracker */
+#view-movement #movement.movement-workspace{padding:16px 18px!important}
+#view-movement .movement-heading{margin-bottom:10px!important}
+#view-movement .movement-date-card{display:grid!important;grid-template-columns:minmax(280px,1fr) auto!important;gap:12px 16px!important;padding:12px 14px!important;margin-bottom:10px!important;align-items:end!important}
+#view-movement .movement-date-fields{display:grid!important;grid-template-columns:minmax(130px,220px) 22px minmax(130px,220px)!important;gap:10px!important;align-items:end!important}
+#view-movement .movement-date-action{justify-content:flex-end!important;align-items:center!important}
+#view-movement .movement-filter-card{padding:12px 14px!important;margin-bottom:8px!important}
+#view-movement .movement-filter-heading{margin-bottom:8px!important}
+#view-movement .movement-filter-grid{display:grid!important;grid-template-columns:minmax(260px,1.5fr) minmax(220px,1fr)!important;align-items:end!important;gap:12px 16px!important}
+#view-movement #comparePRs{min-height:54px!important;height:54px!important;padding:9px 12px!important;line-height:1.35!important;resize:vertical}
+#view-movement .movement-filter-actions{margin-top:10px!important;padding-top:10px!important;border-top:1px solid #e6edf5!important;display:flex!important;gap:8px!important;justify-content:flex-end!important;flex-wrap:wrap!important}
+#view-movement #movementSummary{margin-top:0!important;padding-top:2px!important}
+#view-movement .movement-result-head{margin-top:4px!important}
+#view-movement .movement-kpis{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))!important;gap:10px!important;margin:8px 0 12px!important}
+#view-tracker .toolbar{align-items:center!important;margin-bottom:10px!important}
+@media(max-width:760px){
+  #view-movement .movement-date-card,#view-movement .movement-date-fields,#view-movement .movement-filter-grid{grid-template-columns:1fr!important}
+  #view-movement .movement-date-arrow{display:none!important}
+  #view-movement .movement-filter-actions{justify-content:stretch!important}
+  #view-tracker .toolbar>div:last-child{flex-wrap:wrap!important}
+}
+
+.emg-kpi-foot{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.emg-kpi-foot strong{font-size:12px;font-weight:800;color:#062b57;white-space:nowrap;font-variant-numeric:tabular-nums}

@@ -112,9 +112,15 @@ def _query_emergency_cases(
         ]
 
     total = len(all_rows)
-    completed = sum(1 for r in all_rows if str(r.get("current_status") or "").strip().casefold() == "completed")
+    completed_rows = [
+        r for r in all_rows
+        if str(r.get("current_status") or "").strip().casefold() == "completed"
+    ]
+    completed = len(completed_rows)
     pending = total - completed
     total_value = sum(float(r.get("pr_value") or 0) for r in all_rows)
+    completed_value = sum(float(r.get("pr_value") or 0) for r in completed_rows)
+    pending_value = total_value - completed_value
     safe_offset = max(0, offset)
     safe_limit = min(max(1, limit), 10000)
 
@@ -123,6 +129,8 @@ def _query_emergency_cases(
         "completed": completed,
         "pending": pending,
         "total_value": total_value,
+        "completed_value": completed_value,
+        "pending_value": pending_value,
         "departments": departments_avail,
         "statuses": statuses_avail,
         "rows": all_rows[safe_offset : safe_offset + safe_limit],

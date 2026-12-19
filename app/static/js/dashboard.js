@@ -5,11 +5,14 @@ async function refreshDashboardNow(){
  const btn=$('userRefreshBtn'),note=$('dataNote');
  if(btn){btn.disabled=true;btn.textContent='Checking…'}
  try{
-  await get('/api/meta');
+  const meta=await get('/api/meta');
+  const latestDate=meta&&meta.latest&&meta.latest.report_date;
+  if(!latestDate)throw Error('No imported Ariba report snapshot is available in SQL Server.');
+  updatePrCoverage(latestDate);
   if(btn)btn.textContent='Refreshing…';
   await refresh();
   await compare(false);
-  if(note){note.style.display='block';note.textContent='Dashboard is showing the latest successfully imported data.';setTimeout(()=>{if(note.textContent.startsWith('Dashboard is showing'))note.style.display='none'},2500)}
+  if(note){note.style.display='block';note.textContent=`Dashboard is showing the latest SQL snapshot dated ${dmy(latestDate)}.`;setTimeout(()=>{if(note.textContent.startsWith('Dashboard is showing'))note.style.display='none'},3500)}
   if(btn){btn.disabled=false;btn.textContent='↻ Refresh dashboard'}
  }catch(e){
   if(note){note.style.display='block';note.textContent='Could not check the latest shared data: '+(e&&e.message?e.message:String(e));}
@@ -182,6 +185,10 @@ async function init(){
  try{
   const m=await getMetaWhenReady();
   if(!m.latest){const cfg=await get('/api/dashboard-settings');renderFreshInstallState(cfg,m);return;}
+  // Begin watching as soon as the first committed snapshot is known. The
+  // dashboard's other selectors can take longer to load, so don't leave a
+  // window where a newly imported report is missed during startup.
+  watchSnapshotUpdates(m.latest.id,m.latest.imported_at,(m.snapshots||[]).length);
   const [f,cfg]=await Promise.all([
    get('/api/filters?scope=focus&pr_prefix=supply'),
    get('/api/dashboard-settings')
@@ -203,7 +210,6 @@ async function init(){
   })();
   await Promise.all([primaryLoad,secondaryLoad]);
   await compare(true);
-  watchSnapshotUpdates(m.latest.id,m.latest.imported_at,(m.snapshots||[]).length);
  }catch(e){
   const msg='Dashboard data could not load: '+(e&&e.message?e.message:String(e))+' · Check that the correct server is running, then refresh.';
   $('dataNote').textContent=msg;$('dataNote').style.display='block';$('dataNote').style.borderLeft='4px solid #b42318';
@@ -248,6 +254,7 @@ async function watchSnapshotUpdates(initialSnapshotId, initialImportedAt, initia
      note.style.display='block';
      note.textContent=`A new shared Ariba report is ready (${dmy(st.latest_report_date||'')}). Updating this department dashboard…`;
     }
+    updatePrCoverage(st.latest_report_date);
     // Do not reload the whole page: it clears the visible KPI values and causes a blank flash.
     Promise.all([refresh(),compare(false)]).then(()=>{if(note){note.textContent='Latest shared data is now displayed.';setTimeout(()=>{if(note.textContent==='Latest shared data is now displayed.')note.style.display='none'},3000)}}).catch(err=>{if(note)note.textContent='New data is available, but refresh failed. Previous dashboard values remain visible: '+err.message;});
     lastObservedKey=currentKey;
@@ -290,7 +297,7 @@ async function loadActionCenter(){
  }).catch(e=>{$('stagnantCount').textContent='Movement analysis unavailable';$('stagnantRows').innerHTML='<tr><td colspan="7" class="empty">Movement analysis failed. Your existing dashboard data is unchanged; retry the comparison.</td></tr>';console.error(e)});
 }
 
-async function refresh(){let p=filters(),s=await get('/api/summary?'+p);for(let [id,key] of Object.entries({pending:'pending_prs',value:'pending_value',po:'po_created_all_history',outtat:'out_of_tat_tasks',within:'within_tat_tasks',naUnmapped:'na_unmapped_prs'}))$(id).textContent=id==='value'?money(s[key]):fmt(s[key]);$('naValue').textContent=money(s.na_unmapped_value||0);const vmap=Object.fromEntries((s.vertical_tasks||[]).map(x=>[String(x.label||'').toUpperCase(),x.value]));$('kpiCpt').textContent=fmt(vmap.CPT||0);$('kpiGbs').textContent=fmt(vmap.GBS||0);$('kpiCommercial').textContent=fmt(vmap.LB||0);$('verticalPoRows').innerHTML=(s.vertical_workload||[]).map(x=>`<div class="vertical-summary-tile"><span>${esc(x.vertical==='LB'?'COMMERCIAL':x.vertical)}</span><b>${fmt(x.pending_prs)}</b><small>pending PRs</small></div>`).join('');$('verticalPoRows').querySelectorAll('table,.tablewrap').forEach(x=>x.remove());plantLocationBars($('plantBars'),s.plant_prs);departmentBars($('storageBars'),s.department_prs||[]);bars($('verticalBars'),s.vertical_tasks);bars($('stageBars'),s.stage_tasks);bars($('tatBars'),s.tat_distribution);bars($('creatorBars'),s.creator_prs||[]);$('conversionRate').textContent=((s.po_created_prs/Math.max(1,s.po_created_prs+s.po_pending_prs))*100).toFixed(1)+'%';$('conversionPending').textContent=fmt(s.po_pending_prs);$('conversionRows').innerHTML=(s.vertical_workload||[]).map(x=>`<tr><td><b>${esc(x.vertical==='LB'?'COMMERCIAL':x.vertical)}</b></td><td>${fmt(x.pending_prs)}</td></tr>`).join('');await Promise.all([loadActionCenter(),loadVerticalOwners()]);$('oldestRows').innerHTML=s.oldest_prs.map(x=>`<tr><td><span class="link" data-pr-number="${esc(x.pr_number)}">${esc(x.pr_number)}</span></td><td><strong class="creator-name">${esc(x.pr_creator_name||'Not available')}</strong></td><td>${fmt(x.tat_days)}</td><td>${esc(x.plant)}</td><td>${esc(x.sourcing)}</td><td>${esc(x.step_name)}</td><td>${esc(x.task_owner)}</td></tr>`).join('');await loadRecords()}
+async function refresh(){let p=filters(),s=await get('/api/summary?'+p);for(let [id,key] of Object.entries({pending:'pending_prs',value:'pending_value',po:'po_created_all_history',outtat:'out_of_tat_tasks',within:'within_tat_tasks',naUnmapped:'na_unmapped_prs'}))$(id).textContent=id==='value'?money(s[key]):fmt(s[key]);$('naValue').textContent=money(s.na_unmapped_value||0);const vmap=Object.fromEntries((s.vertical_tasks||[]).map(x=>[String(x.label||'').toUpperCase(),x.value]));$('kpiCpt').textContent=fmt(vmap.CPT||0);$('kpiGbs').textContent=fmt(vmap.GBS||0);$('kpiCommercial').textContent=fmt(vmap.LB||0);$('verticalPoRows').innerHTML=(s.vertical_workload||[]).map(x=>`<div class="vertical-summary-tile"><span>${esc(x.vertical==='LB'?'COMMERCIAL':x.vertical)}</span><b>${fmt(x.pending_prs)}</b><small>pending PRs</small></div>`).join('');$('verticalPoRows').querySelectorAll('table,.tablewrap').forEach(x=>x.remove());plantLocationBars($('plantBars'),s.plant_prs);departmentBars($('storageBars'),s.department_prs||[]);bars($('verticalBars'),s.vertical_tasks);bars($('stageBars'),s.stage_tasks);bars($('tatBars'),s.tat_distribution);bars($('creatorBars'),s.creator_prs||[]);$('conversionRate').textContent=((s.po_created_prs/Math.max(1,s.po_created_prs+s.po_pending_prs))*100).toFixed(1)+'%';$('conversionPending').textContent=fmt(s.po_pending_prs);await Promise.all([loadActionCenter(),loadVerticalOwners()]);$('oldestRows').innerHTML=s.oldest_prs.map(x=>`<tr><td><span class="link" data-pr-number="${esc(x.pr_number)}">${esc(x.pr_number)}</span></td><td><strong class="creator-name">${esc(x.pr_creator_name||'Not available')}</strong></td><td>${fmt(x.tat_days)}</td><td>${esc(x.plant)}</td><td>${esc(x.sourcing)}</td><td>${esc(x.step_name)}</td><td>${esc(x.task_owner)}</td></tr>`).join('');await loadRecords()}
 async function loadVerticalOwners(){
  // Remove the obsolete creator-workload panel from older cached page fragments.
  document.querySelectorAll('#ownership *').forEach(el=>{if(el.children.length===0 && /Supply PR Creator workload/i.test(el.textContent||'')){const panel=el.closest('.panel,section');if(panel && panel!==document.getElementById('ownership'))panel.remove();}});
@@ -383,7 +390,7 @@ async function loadOwnerDrilldown(){
   const p=filters();
   p.set('vertical',selection.vertical);
   p.set('task_owner',selection.filterValue);
-  p.set('limit','50');p.set('offset',String(ownerDrilldownPage*50));p.set('q','');
+  p.set('limit','50');p.set('offset',String(ownerDrilldownPage*50));p.set('q','');p.set('pending_only','1');
   const d=await get('/api/records?'+p.toString());
   if(request!==ownerDrilldownRequest||!selectedOwnerDrilldown)return;
   const rows=d.rows||[],total=Number(d.total||0),start=total?ownerDrilldownPage*50+1:0,end=ownerDrilldownPage*50+rows.length;
@@ -572,6 +579,9 @@ window.loadEmergencyCases=async function(){
   if($('emergencyCompleted'))$('emergencyCompleted').textContent=fmt(d.completed||0);
   if($('emergencyPending'))$('emergencyPending').textContent=fmt(d.pending||0);
   if($('emergencyValue'))$('emergencyValue').textContent=money(d.total_value||0);
+  if($('emergencyTotalValue'))$('emergencyTotalValue').textContent=money(d.total_value||0);
+  if($('emergencyCompletedValue'))$('emergencyCompletedValue').textContent=money(d.completed_value||0);
+  if($('emergencyPendingValue'))$('emergencyPendingValue').textContent=money(d.pending_value||0);
   const deptSel=$('emergencyDepartment');
   const u=JSON.parse(sessionStorage.getItem('jswUserSession')||'{}');
   if(deptSel){
@@ -594,17 +604,17 @@ window.loadEmergencyCases=async function(){
    const done=String(r.current_status||'').trim().toLowerCase()==='completed';
    return `<tr>
     <td>${esc(r.s_no??'—')}</td>
-    <td>${esc(r.prr||'—')}</td>
-    <td><b>${esc(r.pr||'—')}</b></td>
-    <td>${esc(r.pr_creator_name||'—')}<small class="cell-sub">${esc(r.prr_date||'—')}</small></td>
-    <td>${esc(r.pr_release_date||'—')}</td>
+    <td class="emg-prr">${esc(r.prr||'—')}</td>
+    <td class="emg-pr"><b>${esc(r.pr||'—')}</b></td>
+    <td><b>${esc(r.pr_creator_name||'—')}</b><small class="cell-sub">${esc(r.prr_date||'—')}</small></td>
+    <td class="emg-date">${esc(r.pr_release_date||'—')}</td>
     <td>${esc(r.requisitioner_name||'—')}</td>
-    <td><b>${esc(r.department||'Unmapped')}</b><small class="cell-sub">${esc(r.storage_location||'—')} · Plant ${esc(r.plant||'—')}</small></td>
+    <td><span class="emg-dept-pill">${esc(r.department||'Unmapped')}</span><small class="cell-sub">${esc(r.storage_location||'—')} · Plant ${esc(r.plant||'—')}</small></td>
     <td class="pr-description-cell"><b>${esc(r.material_code||'—')}</b><small class="cell-sub">${esc(r.material_description||'—')}</small></td>
-    <td>${r.pr_qty!=null?fmt(r.pr_qty):'—'}</td>
-    <td><b>${money(r.pr_value||0)}</b></td>
-    <td>${r.po_number?`<b>${esc(r.po_number)}</b><small class="cell-sub">${esc(r.po_status||'')} ${r.po_date?'· '+esc(r.po_date):''}</small>`:(esc(r.po_status||'—'))}</td>
-    <td>${r.vendor_name?`${esc(r.vendor_name)}<small class="cell-sub">${esc(r.vendor||'')}</small>`:'—'}</td>
+    <td class="emg-num">${r.pr_qty!=null?fmt(r.pr_qty):'—'}</td>
+    <td class="emg-val"><b>${money(r.pr_value||0)}</b></td>
+    <td>${r.po_number?`<b class="emg-po">${esc(r.po_number)}</b><small class="cell-sub">${esc(r.po_status||'')} ${r.po_date?'· '+esc(r.po_date):''}</small>`:`<span class="smallnote">${esc(r.po_status||'Pending')}</span>`}</td>
+    <td>${r.vendor_name?`<b>${esc(r.vendor_name)}</b><small class="cell-sub">${esc(r.vendor||'')}</small>`:'—'}</td>
     <td><span class="tag ${done?'ok':''}">${esc(r.current_status||'—')}</span></td>
    </tr>`;
   }).join(''):'<tr><td colspan="13" class="empty">No emergency cases found in your authorized scope.</td></tr>';
@@ -764,7 +774,29 @@ $('adminAddCreator')?.addEventListener('click',async()=>{const input=$('adminNew
  function updateAdminPlantCount(){const n=selectedAdminPlants().length;const el=$('adminPlantSelectionCount');if(el)el.textContent=`${n} plant${n===1?'':'s'} selected`}
  function updateAdminRoleFields(){const role=selectedAdminRole();const dept=$('adminDepartmentField');if(dept)dept.hidden=role!=='USER_DEPARTMENT';}
  function resetAdminUserForm(){ $('adminEmployeeEmail').value='';$('adminEmployeeName').value='';$('adminUserDepartment').value='';document.querySelector('input[name="adminUserRole"][value="USER_DEPARTMENT"]').checked=true;$('adminSaveUser').textContent='Save employee access';updateAdminRoleFields();}
- async function loadUsers(){const body=$('adminUserRows');if(!body)return;body.innerHTML='<tr><td colspan="6">Loading employee assignments…</td></tr>';try{const master=await api('/api/admin/department-master');const deptSelect=$('adminUserDepartment');if(deptSelect){const current=deptSelect.value;deptSelect.innerHTML='<option value="">Select approved department</option>'+master.departments.map(d=>`<option value="${esc(d)}">${esc(d)}</option>`).join('');if(current)deptSelect.value=current;}cachedAdminUsers=await api('/api/admin/users');body.innerHTML=cachedAdminUsers.map(x=>`<tr><td>${esc(x.email||'—')}</td><td>${esc(x.display_name||'—')}</td><td>${esc(({SUPER_ADMIN:'SUPER ADMIN',ALL_DEPARTMENT:'ALL DEPARTMENT',USER_DEPARTMENT:'USER DEPARTMENT'})[x.role]||x.role||'')}</td><td>${esc((x.role==='ALL_DEPARTMENT'||x.role==='SUPER_ADMIN')?'All departments':(x.department||'—'))}</td><td>${x.active?'Active':'Inactive'}</td><td class="admin-actions">${x.role==='SUPER_ADMIN'?'<span class="smallnote">Primary administrator</span>':`<button class="btn secondary mini" data-user-edit="${esc(x.email)}">Edit</button>${x.active?` <button class="btn secondary mini" data-user-deactivate="${esc(x.email)}">Deactivate</button>`:' <span class="smallnote">Inactive</span>'}`}</td></tr>`).join('')||'<tr><td colspan="6">No employee assignments configured yet.</td></tr>'}catch(e){body.innerHTML=`<tr><td colspan="6">Unable to load employees: ${esc(e.message)}</td></tr>`}}
+ function renderAdminUsers(){
+   const body=$('adminUserRows');if(!body)return;
+   const q=($('adminUserSearch')?.value||'').trim().toLowerCase();
+   const rf=$('adminUserRoleFilter')?.value||'';
+   const sf=$('adminUserStatusFilter')?.value||'';
+   const filtered=cachedAdminUsers.filter(x=>{
+     if(rf && x.role!==rf)return false;
+     if(sf==='active' && !x.active)return false;
+     if(sf==='inactive' && x.active)return false;
+     if(q){
+       const hay=`${x.email||''} ${x.display_name||''} ${x.department||''} ${x.role||''}`.toLowerCase();
+       if(!hay.includes(q))return false;
+     }
+     return true;
+   });
+   const cnt=$('adminUserCount');if(cnt)cnt.textContent=`Showing ${filtered.length} of ${cachedAdminUsers.length} employees`;
+   body.innerHTML=filtered.map(x=>`<tr><td>${esc(x.email||'—')}</td><td>${esc(x.display_name||'—')}</td><td>${esc(({SUPER_ADMIN:'SUPER ADMIN',ALL_DEPARTMENT:'ALL DEPARTMENT',USER_DEPARTMENT:'USER DEPARTMENT'})[x.role]||x.role||'')}</td><td>${esc((x.role==='ALL_DEPARTMENT'||x.role==='SUPER_ADMIN')?'All departments':(x.department||'—'))}</td><td><span class="tag ${x.active?'ok':''}">${x.active?'Active':'Inactive'}</span></td><td class="admin-actions">${x.role==='SUPER_ADMIN'?'<span class="smallnote">Primary administrator</span>':`<button class="btn secondary mini" data-user-edit="${esc(x.email)}">Edit</button>${x.active?` <button class="btn secondary mini" data-user-deactivate="${esc(x.email)}">Deactivate</button>`:` <button class="btn secondary mini" data-user-activate="${esc(x.email)}">Reactivate</button>`} <button class="btn danger mini" data-user-delete="${esc(x.email)}">Remove</button>`}</td></tr>`).join('')||'<tr><td colspan="6">No matching employee assignments found.</td></tr>';
+ }
+ async function loadUsers(){const body=$('adminUserRows');if(!body)return;body.innerHTML='<tr><td colspan="6">Loading employee assignments…</td></tr>';try{const master=await api('/api/admin/department-master');const deptSelect=$('adminUserDepartment');if(deptSelect){const current=deptSelect.value;deptSelect.innerHTML='<option value="">Select approved department</option>'+master.departments.map(d=>`<option value="${esc(d)}">${esc(d)}</option>`).join('');if(current)deptSelect.value=current;}cachedAdminUsers=await api('/api/admin/users');renderAdminUsers();}catch(e){body.innerHTML=`<tr><td colspan="6">Unable to load employees: ${esc(e.message)}</td></tr>`}}
+ $('adminUserSearch')?.addEventListener('input',renderAdminUsers);
+ $('adminUserRoleFilter')?.addEventListener('change',renderAdminUsers);
+ $('adminUserStatusFilter')?.addEventListener('change',renderAdminUsers);
+ $('adminUserClearFilter')?.addEventListener('click',()=>{if($('adminUserSearch'))$('adminUserSearch').value='';if($('adminUserRoleFilter'))$('adminUserRoleFilter').value='';if($('adminUserStatusFilter'))$('adminUserStatusFilter').value='';renderAdminUsers();});
  document.querySelectorAll('input[name="adminUserRole"]').forEach(x=>x.addEventListener('change',updateAdminRoleFields));
  $('adminUserPlants')?.addEventListener('change',updateAdminPlantCount);
  $('adminPlantSearch')?.addEventListener('input',()=>{const q=$('adminPlantSearch').value.trim().toLowerCase();document.querySelectorAll('#adminUserPlants [data-plant-item]').forEach(x=>{x.hidden=!x.textContent.toLowerCase().includes(q)})});
@@ -772,7 +804,7 @@ $('adminAddCreator')?.addEventListener('click',async()=>{const input=$('adminNew
  $('adminClearPlants')?.addEventListener('click',()=>{document.querySelectorAll('#adminUserPlants input[type=checkbox]').forEach(x=>x.checked=false);updateAdminPlantCount()});
  $('adminResetUserForm')?.addEventListener('click',resetAdminUserForm);
  $('adminSaveUser')?.addEventListener('click',async()=>{const payload={email:$('adminEmployeeEmail').value.trim(),display_name:$('adminEmployeeName').value.trim(),role:selectedAdminRole(),department:$('adminUserDepartment').value.trim(),plant_codes:selectedAdminPlants()};const save=$('adminSaveUser');save.disabled=true;save.textContent='Saving…';try{await postJson('/api/admin/users',payload);resetAdminUserForm();await loadUsers()}catch(e){alert('Unable to save employee access: '+e.message)}finally{save.disabled=false;save.textContent='Save employee access'}});
- $('adminUserRows')?.addEventListener('click',async e=>{const edit=e.target.closest('[data-user-edit]');const deactivate=e.target.closest('[data-user-deactivate]');if(edit){const u=cachedAdminUsers.find(x=>x.email===edit.dataset.userEdit);if(!u||u.role==='SUPER_ADMIN')return;$('adminEmployeeEmail').value=u.email||'';$('adminEmployeeName').value=u.display_name||'';$('adminUserDepartment').value=u.department||'';const role=document.querySelector(`input[name="adminUserRole"][value="${u.role}"]`);if(role)role.checked=true;$('adminSaveUser').textContent='Update employee access';updateAdminRoleFields();$('adminUserForm').scrollIntoView({behavior:'smooth',block:'center'});return}if(!deactivate)return;const target=cachedAdminUsers.find(x=>x.email===deactivate.dataset.userDeactivate);if(target?.role==='SUPER_ADMIN'){alert('The primary Super Admin cannot be deactivated from Employee Access Management.');return;}if(!confirm('Deactivate dashboard access for '+deactivate.dataset.userDeactivate+'?'))return;try{await api('/api/admin/users/'+encodeURIComponent(deactivate.dataset.userDeactivate)+'/deactivate',{method:'POST'});await loadUsers()}catch(err){alert('Unable to deactivate employee: '+err.message)}});
+ $('adminUserRows')?.addEventListener('click',async e=>{const edit=e.target.closest('[data-user-edit]');const deactivate=e.target.closest('[data-user-deactivate]');const activate=e.target.closest('[data-user-activate]');const del=e.target.closest('[data-user-delete]');if(edit){const u=cachedAdminUsers.find(x=>x.email===edit.dataset.userEdit);if(!u||u.role==='SUPER_ADMIN')return;$('adminEmployeeEmail').value=u.email||'';$('adminEmployeeName').value=u.display_name||'';$('adminUserDepartment').value=u.department||'';const role=document.querySelector(`input[name="adminUserRole"][value="${u.role}"]`);if(role)role.checked=true;$('adminSaveUser').textContent='Update employee access';updateAdminRoleFields();$('adminUserForm').scrollIntoView({behavior:'smooth',block:'center'});return}if(deactivate){const target=cachedAdminUsers.find(x=>x.email===deactivate.dataset.userDeactivate);if(target?.role==='SUPER_ADMIN'){alert('The primary Super Admin cannot be deactivated from Employee Access Management.');return;}if(!confirm('Deactivate dashboard access for '+deactivate.dataset.userDeactivate+'?'))return;try{await api('/api/admin/users/'+encodeURIComponent(deactivate.dataset.userDeactivate)+'/deactivate',{method:'POST'});await loadUsers()}catch(err){alert('Unable to deactivate employee: '+err.message)}return}if(activate){try{await api('/api/admin/users/'+encodeURIComponent(activate.dataset.userActivate)+'/activate',{method:'POST'});await loadUsers()}catch(err){alert('Unable to reactivate employee: '+err.message)}return}if(del){const target=cachedAdminUsers.find(x=>x.email===del.dataset.userDelete);if(target?.role==='SUPER_ADMIN'){alert('The primary Super Admin cannot be removed.');return;}if(!confirm('Permanently remove '+del.dataset.userDelete+' from Employee Access Management?'))return;try{await api('/api/admin/users/'+encodeURIComponent(del.dataset.userDelete)+'/delete',{method:'POST'});await loadUsers()}catch(err){alert('Unable to remove employee: '+err.message)}}});
  updateAdminRoleFields();updateAdminPlantCount();
  async function loadAudit(){const body=$('adminAuditRows');if(!body)return;try{const rows=await api('/api/admin/audit');body.innerHTML=rows.map(x=>`<tr><td>${esc(x.changed_at)}</td><td>${esc(x.actor_employee_id||'—')}</td><td>${esc(x.action)}</td><td>${esc(x.new_value||'')}</td></tr>`).join('')||'<tr><td colspan="4">No configuration changes recorded.</td></tr>'}catch(e){body.innerHTML=`<tr><td colspan="4">Unable to load history: ${esc(e.message)}</td></tr>`}}
  $('refreshAdminAudit')?.addEventListener('click',loadAudit);

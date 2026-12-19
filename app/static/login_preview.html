@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#063b78">
-<title>JSW Steel Dolvi | PR-to-PO Control Tower</title>
+<title>CPT Vision | JSW Steel Dolvi · PR-to-PO Control Tower</title>
 <style>
 :root{--navy:#082e68;--blue:#0757ad;--ink:#092f70;--line:#b7cce8}
 *{box-sizing:border-box}
@@ -16,6 +16,7 @@ body{font-family:Inter,"Segoe UI",Arial,sans-serif;background:#073b78;color:var(
 .login-side{min-width:0;min-height:0;display:flex;align-items:center;justify-content:center;padding:clamp(12px,1.6vw,24px);background:linear-gradient(145deg,#eaf3ff,#d9e9ff)}
 .login-card{position:relative;width:min(100%,560px);padding:clamp(20px,2vw,30px);background:rgba(248,251,255,.98);border:1px solid #d4e3f5;border-radius:25px;box-shadow:0 20px 60px #001d4b38;overflow:hidden}
 .login-card:before{content:"";position:absolute;right:-22px;top:-32px;width:175px;height:70px;background:#e51d35;border-radius:50%;transform:rotate(17deg)}
+.brand-eyebrow{display:inline-flex;align-items:center;gap:6px;margin-bottom:8px;padding:4px 10px;border-radius:14px;background:#e6f0fd;color:#0855ad;font-size:11px;font-weight:850;letter-spacing:.9px;text-transform:uppercase}
 h1{position:relative;margin:0;color:#082f72;font-size:clamp(30px,2.5vw,40px);line-height:1.05;font-weight:900;letter-spacing:-1.5px}
 .subtitle{margin:6px 0 14px;color:#304b73;font-size:clamp(14px,1.1vw,17px);font-weight:600}
 .ad-band{display:flex;align-items:center;gap:12px;padding:11px 14px;margin-bottom:16px;border-radius:28px;background:#dcecff;color:#092f70;font-size:clamp(12px,.95vw,14px);font-weight:750}
@@ -35,7 +36,7 @@ h1{position:relative;margin:0;color:#082f72;font-size:clamp(30px,2.5vw,40px);lin
 .plants{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
 .plant{text-align:center;padding:8px 6px;border:1px solid #ccdbed;border-radius:12px;background:#eef5ff;color:#0b3473;font-weight:850;font-size:14px;box-shadow:0 4px 10px #123b6b12}
 .footer{text-align:center;margin-top:9px;color:#788ba5;font-size:10px}
-.developer-credit{position:fixed;right:18px;bottom:12px;z-index:5;display:flex;align-items:center;gap:7px;color:#153c70;font-size:12px;font-weight:750;text-decoration:none;background:#f8fbffdc;border:1px solid #c9d9ed;border-radius:18px;padding:7px 12px;box-shadow:0 3px 12px #163b6818}.developer-credit:hover{background:#fff;color:#0757ad}.developer-icon{display:inline-flex;align-items:center;justify-content:center;min-width:21px;height:19px;padding:0 3px;border-radius:5px;background:#e3efff;color:#0757ad;font-family:Consolas,monospace;font-size:11px;font-weight:900;letter-spacing:-1px}
+.developer-credit{position:fixed;right:18px;bottom:12px;z-index:5;display:inline-flex;align-items:center;gap:5px;color:#788ba5;font-size:11px;font-weight:500;text-decoration:none}.developer-credit:hover{color:#153c70}.developer-icon{font-family:Consolas,monospace;font-size:11px;font-weight:700;opacity:.85}
 @media(max-height:850px) and (min-width:851px){
  .login-side{padding:9px}.login-card{padding:16px 22px;border-radius:19px}
  h1{font-size:32px}.subtitle{margin:4px 0 9px;font-size:13px}
@@ -65,8 +66,9 @@ h1{position:relative;margin:0;color:#082f72;font-size:clamp(30px,2.5vw,40px);lin
  </section>
  <section class="login-side">
   <div class="login-card">
+   <div class="brand-eyebrow">CPT Vision</div>
    <h1>Sign In</h1>
-   <p class="subtitle">Access the PR-to-PO Control Tower</p>
+   <p class="subtitle">Real-Time PR-to-PO Visibility &amp; Control</p>
    <div class="ad-band" id="ldapBanner" hidden><span class="windows">▦</span><span>Sign in with your <strong>JSW AD email ID and System / AD password</strong></span></div>
    <form id="jswLoginForm">
     <div class="field">

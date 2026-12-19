@@ -53,6 +53,18 @@ def main() -> int:
         print("Missing dependency: install requirements.txt first.", file=sys.stderr)
         return 2
 
+    try:
+        from app.database.migrations import ensure_latest_schema
+        ensure_latest_schema()
+    except Exception:
+        print(
+            "Database schema preparation failed. Review the SQL Server connection, "
+            "schema permissions and application logs.",
+            file=sys.stderr,
+        )
+        return 1
+    print("Database schema verified (latest).")
+
     print("Starting JSW PR-to-PO Control Tower")
     print(f"Bind address: {args.host}:{args.port}")
     print("Concurrency: one ASGI process with request thread-pool")

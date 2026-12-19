@@ -28,7 +28,7 @@ if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
 else:
     BASE=Path(__file__).resolve().parents[1]
 app=FastAPI(title='JSW PR-to-PO Control Tower',version='1.0.0',docs_url=None,redoc_url=None,openapi_url=None)
-BUILD_ID='JSW-PRPO-SQL-MIGRATIONS-16DEC2026'
+BUILD_ID='JSW-PRPO-LATEST-SQL-SNAPSHOT-19DEC2026'
 
 _BF1_STORAGE_LOCATIONS = ('CS-BF MECH','CS-BF INST','CS-BF ELT','CS-BF-OPR','SUB-BF ELT &INST')
 _SCHEMA_READY = False
@@ -1796,7 +1796,7 @@ def unmapped_prs_xlsx(business:str='',plant:str='',location:str='',sourcing:str=
 
 
 @app.get('/api/records')
-def records(q:str='',business:str='',plant:str='',location:str='',sourcing:str='',step:str='',tat:str='',task_owner:str='',pr_creator:str='',storage_location:str='',vertical:str='',sort_by:str='tat_desc',limit:int=100,offset:int=0,pr_prefix:str='supply',scope:str='focus'):
+def records(q:str='',business:str='',plant:str='',location:str='',sourcing:str='',step:str='',tat:str='',task_owner:str='',pr_creator:str='',storage_location:str='',vertical:str='',sort_by:str='tat_desc',limit:int=100,offset:int=0,pr_prefix:str='supply',scope:str='focus',pending_only:bool=False):
     # A typed PR lookup is a source-report search, not a dashboard-scope search.
     # Search BOTH pending task rows and PO analysis rows, irrespective of creator,
     # company, plant, location or procurement-vertical defaults. A PR present in
@@ -2132,6 +2132,12 @@ def records(q:str='',business:str='',plant:str='',location:str='',sourcing:str='
         elif sort_by=='pr_asc': rows.sort(key=lambda x:str(x.get('pr_number') or ''))
         elif sort_by=='pr_desc': rows.sort(key=lambda x:str(x.get('pr_number') or ''),reverse=True)
         else: rows.sort(key=lambda x:float(x.get('tat_days') or 0),reverse=True)
+        if pending_only:
+            rows=[
+                row for row in rows
+                if not str(row.get('po_numbers') or '').strip()
+                and str(row.get('po_status') or '').strip().casefold() != 'po generated'
+            ]
         total=len(rows); start=max(offset,0); stop=start+min(max(limit,1),500000)
         return {'total':total,'rows':rows[start:stop]}
 
@@ -2449,12 +2455,20 @@ def weekly_followup_xlsx(from_date:str|None=None,to_date:str|None=None,scope:str
     for col,width in enumerate(widths,1):
         ws.column_dimensions[get_column_letter(col)].width=width
 
-    # Body formatting and movement status fills.
+    # Body formatting and movement status fills (reuse shared style objects for speed).
+    body_font=Font(name='Arial',size=10,color='243447')
+    body_align=Alignment(vertical='center',wrap_text=True)
+    body_border=Border(bottom=Side(style='hair',color=light_border))
+    green_fill=PatternFill(fill_type='solid',fgColor=green)
+    green_font=Font(name='Arial',size=10,bold=True,color=green_text)
+    grey_fill=PatternFill(fill_type='solid',fgColor=grey)
+    blue_fill=PatternFill(fill_type='solid',fgColor=pale_blue)
+    yellow_fill=PatternFill(fill_type='solid',fgColor=yellow)
     for row in ws.iter_rows(min_row=6,max_row=ws.max_row):
         for cell in row:
-            cell.font=Font(name='Arial',size=10,color='243447')
-            cell.alignment=Alignment(vertical='center',wrap_text=True)
-            cell.border=Border(bottom=Side(style='hair',color=light_border))
+            cell.font=body_font
+            cell.alignment=body_align
+            cell.border=body_border
         row[0].number_format='@'          # PR number stays exact; no scientific notation.
         row[2].number_format='#,##0.00'  # PR value.
         row[17].number_format='0'        # TAT days.
@@ -2464,14 +2478,14 @@ def weekly_followup_xlsx(from_date:str|None=None,to_date:str|None=None,scope:str
         movement_label=str(row[4].value or '').strip().casefold()
         if po_status in ('po generated','generated','po created'):
             for cell in row:
-                cell.fill=PatternFill(fill_type='solid',fgColor=green)
-            row[5].font=Font(name='Arial',size=10,bold=True,color=green_text)
+                cell.fill=green_fill
+            row[5].font=green_font
         if movement_label=='no movement':
-            row[4].fill=PatternFill(fill_type='solid',fgColor=grey)
+            row[4].fill=grey_fill
         elif movement_label in ('new pr','po generated','workflow stage changed'):
-            row[4].fill=PatternFill(fill_type='solid',fgColor=pale_blue)
+            row[4].fill=blue_fill
         elif movement_label=='ownership transferred':
-            row[4].fill=PatternFill(fill_type='solid',fgColor=yellow)
+            row[4].fill=yellow_fill
 
     # Use standard worksheet AutoFilter instead of an OOXML Table object.
     # This is broadly compatible with desktop Excel and avoids table XML repair prompts.
@@ -2498,8 +2512,8 @@ def weekly_followup_xlsx(from_date:str|None=None,to_date:str|None=None,scope:str
         bad_member=package.testzip()
         if bad_member:
             raise HTTPException(500,f'Excel export validation failed: {bad_member}')
-    # Re-open the generated workbook as a second structural validation pass.
-    check=load_workbook(io.BytesIO(payload),read_only=False,data_only=False)
+    # Re-open the generated workbook in read_only mode as a structural validation pass.
+    check=load_workbook(io.BytesIO(payload),read_only=True,data_only=False)
     if 'Weekly Follow-up' not in check.sheetnames:
         raise HTTPException(500,'Excel export validation failed: report sheet missing')
     check.close()
@@ -2576,7 +2590,11 @@ def vertical_workload_export_xlsx(q:str='',business:str='',plant:str='',location
     rows_by_vertical = {}
     for code, label in verticals:
         result = records(vertical=code, **common)
-        rows_by_vertical[label] = result.get('rows', [])
+        rows_by_vertical[label] = [
+            r for r in result.get('rows', [])
+            if not str(r.get('po_numbers') or '').strip()
+            and str(r.get('po_status') or '').strip().casefold() != 'po generated'
+        ]
 
     headers = ['PR Number','PR Value (₹)','Procurement Vertical','PR Creator Name','Business','Plant','Location',
                'Current Stage','Workflow Vertical','Task Owner(s)','PO Status','PO Number(s)','PO Date','PO Creator(s)',
@@ -2622,11 +2640,14 @@ def vertical_workload_export_xlsx(q:str='',business:str='',plant:str='',location
         ws.row_dimensions[3].height = 34
         widths = [17,18,22,27,23,11,15,38,22,30,16,22,16,24,28,52,18,18,16,12]
         for i, width in enumerate(widths, 1): ws.column_dimensions[get_column_letter(i)].width = width
+        v_body_font = Font(name='Aptos', size=10, color='243447')
+        v_body_align = Alignment(vertical='center', wrap_text=True)
+        v_body_border = Border(bottom=Side(style='hair', color=grey))
         for row in ws.iter_rows(min_row=4):
             for cell in row:
-                cell.font = Font(name='Aptos', size=10, color='243447')
-                cell.alignment = Alignment(vertical='center', wrap_text=True)
-                cell.border = Border(bottom=Side(style='hair', color=grey))
+                cell.font = v_body_font
+                cell.alignment = v_body_align
+                cell.border = v_body_border
             row[0].number_format = '@'
             row[1].number_format = '₹#,##0.00'
             row[12].number_format = 'dd-mm-yyyy'
@@ -2678,13 +2699,19 @@ def vertical_owner_export_xlsx(q:str='',business:str='',plant:str='',location:st
     user = _AUTH_USER.get() or {}
     if user.get('role') not in ('SUPER_ADMIN', 'ALL_DEPARTMENT', 'USER_DEPARTMENT'):
         raise HTTPException(status_code=403, detail='You are not authorized to export this workload.')
-    return export_xlsx(q,business,plant,location,sourcing,step,tat,task_owner,pr_creator,storage_location,vertical,sort_by,pr_prefix,scope)
+    return export_xlsx(q,business,plant,location,sourcing,step,tat,task_owner,pr_creator,storage_location,vertical,sort_by,pr_prefix,scope,pending_only=True)
 
 
 @app.get('/api/export.xlsx')
-def export_xlsx(q:str='',business:str='',plant:str='',location:str='',sourcing:str='',step:str='',tat:str='',task_owner:str='',pr_creator:str='',storage_location:str='',vertical:str='',sort_by:str='tat_desc',pr_prefix:str='supply',scope:str='focus'):
+def export_xlsx(q:str='',business:str='',plant:str='',location:str='',sourcing:str='',step:str='',tat:str='',task_owner:str='',pr_creator:str='',storage_location:str='',vertical:str='',sort_by:str='tat_desc',pr_prefix:str='supply',scope:str='focus',pending_only:bool=False):
     data=records(q,business,plant,location,sourcing,step,tat,task_owner,pr_creator,storage_location,vertical,sort_by,500000,0,pr_prefix,scope)
     rows=data.get('rows',[])
+    if pending_only:
+        rows=[
+            r for r in rows
+            if not str(r.get('po_numbers') or '').strip()
+            and str(r.get('po_status') or '').strip().casefold() != 'po generated'
+        ]
     wb=Workbook(); ws=wb.active; ws.title='PR Search Results'
     headers=['PR Number','PR Value (₹)','Procurement Vertical','PR Creator Name','Business','Plant','Location','Current Stage','Workflow Vertical','Task Owner(s)','PO Status','PO Number(s)','PO Date','PO Creator(s)','Department / Storage Location','Material Description','Project ID','RFQ','TAT Status','TAT Days']
     ws.append(['JSW STEEL | PR-TO-PO CONTROL TOWER'])
@@ -2731,17 +2758,21 @@ def export_xlsx(q:str='',business:str='',plant:str='',location:str='',sourcing:s
     widths=[17,18,22,27,23,11,15,38,19,30,16,22,16,24,28,52,18,18,16,12]
     for i,width in enumerate(widths,1):
         ws.column_dimensions[get_column_letter(i)].width=width
+    r_body_font=Font(name='Aptos',size=10,color='243447')
+    r_body_align=Alignment(vertical='center',wrap_text=True)
+    r_body_border=Border(bottom=Side(style='hair',color=grey))
+    r_status_align=Alignment(horizontal='center',vertical='center')
     for row in ws.iter_rows(min_row=4,max_row=ws.max_row):
         for cell in row:
-            cell.font=Font(name='Aptos',size=10,color='243447')
-            cell.alignment=Alignment(vertical='center',wrap_text=True)
-            cell.border=Border(bottom=Side(style='hair',color=grey))
+            cell.font=r_body_font
+            cell.alignment=r_body_align
+            cell.border=r_body_border
         row[1].number_format='₹#,##0.00'
         row[12].number_format='dd-mm-yyyy'
         row[19].number_format='0'
         row[0].number_format='@'
         row[5].number_format='@'
-        row[10].alignment=Alignment(horizontal='center',vertical='center')
+        row[10].alignment=r_status_align
         if str(row[10].value or '').strip().casefold()=='po generated':
             row[10].fill=green_fill; row[10].font=green_font
         else:
@@ -2776,7 +2807,7 @@ def export_xlsx(q:str='',business:str='',plant:str='',location:str='',sourcing:s
             bad_member=package.testzip()
             if bad_member:
                 raise ValueError(f'Corrupt XLSX member: {bad_member}')
-        check=load_workbook(io.BytesIO(payload),read_only=False,data_only=False)
+        check=load_workbook(io.BytesIO(payload),read_only=True,data_only=False)
         if 'PR Search Results' not in check.sheetnames:
             raise ValueError('PR Search Results sheet missing')
         check.close()
@@ -2839,11 +2870,6 @@ def _create_database_schema():
           gbs_po_flag TEXT, report TEXT, po_count INTEGER,
           purchasing_group TEXT, pac TEXT, material_group TEXT, description TEXT,
           pr_document_type TEXT
-        );
-        CREATE TABLE IF NOT EXISTS nfa_denied_cases(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, snapshot_id INTEGER NOT NULL,
-          pr_number TEXT, project_id TEXT, status TEXT, task_name TEXT,
-          task_owner TEXT, pr_value REAL, po_number TEXT, raw_json TEXT
         );
         CREATE TABLE IF NOT EXISTS dashboard_config(
           config_key TEXT PRIMARY KEY, config_value TEXT NOT NULL
@@ -2937,7 +2963,8 @@ def verify_database_schema():
 
 @app.on_event('startup')
 def startup_database_schema():
-    # The IT migration runner creates schema. Web startup verifies it without DDL.
+    # run_dashboard.py applies migrations before Uvicorn starts. Verify the schema
+    # again here so the service fails closed if it changes after launcher startup.
     validate_production_settings()
     if (os.getenv('JSW_ENVIRONMENT', 'local').strip().lower() == 'production' and
             os.getenv('JSW_COOKIE_SECURE', '1').strip().lower() not in {'1', 'true', 'yes', 'on'}):
@@ -2945,7 +2972,7 @@ def startup_database_schema():
     try:
         verify_database_schema()
     except Exception as exc:
-        raise RuntimeError('SQL schema is missing, incomplete, or at the wrong version. Run migrate_database.py using the configured .env connection first.') from exc
+        raise RuntimeError('SQL schema is missing, incomplete, or at the wrong version. Restart with run_dashboard.py and check the configured SQL connection and permissions.') from exc
 
 @app.get('/api/config-status')
 def config_status():
@@ -3314,6 +3341,36 @@ def admin_deactivate_user(employee_id: str):
                       (target['employee_id'],target['email']))
         _admin_audit(c,'DASHBOARD_USER_DEACTIVATED',{'email':target['email'] if target else employee_id}); c.commit()
     return {"saved":True,"session_revoked":True}
+
+@app.post('/api/admin/users/{employee_id}/activate')
+def admin_activate_user(employee_id: str):
+    require_super_admin()
+    with db() as c:
+        _ensure_supply_admin_tables(c)
+        target=c.execute("SELECT employee_id,email,role FROM dashboard_users WHERE employee_id=? OR LOWER(TRIM(email))=LOWER(?) LIMIT 1",(employee_id,employee_id)).fetchone()
+        if not target:
+            raise HTTPException(404,'Employee account not found.')
+        c.execute("UPDATE dashboard_users SET active=1,updated_at=? WHERE employee_id=? OR LOWER(TRIM(email))=LOWER(?)",(datetime.datetime.now().isoformat(timespec='seconds'),employee_id,employee_id))
+        _admin_audit(c,'DASHBOARD_USER_REACTIVATED',{'email':target['email'] or employee_id}); c.commit()
+    return {"saved":True}
+
+@app.post('/api/admin/users/{employee_id}/delete')
+@app.delete('/api/admin/users/{employee_id}')
+def admin_delete_user(employee_id: str):
+    require_super_admin()
+    with db() as c:
+        _ensure_supply_admin_tables(c)
+        target=c.execute("SELECT employee_id,email,role FROM dashboard_users WHERE employee_id=? OR LOWER(TRIM(email))=LOWER(?) LIMIT 1",(employee_id,employee_id)).fetchone()
+        if not target:
+            raise HTTPException(404,'Employee account not found.')
+        if str(target['role']).upper()=='SUPER_ADMIN':
+            raise HTTPException(400,'The primary Super Admin cannot be removed from Employee Access Management.')
+        _ensure_auth_sessions(c)
+        c.execute("DELETE FROM auth_sessions WHERE LOWER(TRIM(employee_key)) IN (LOWER(?),LOWER(?))",
+                  (target['employee_id'],target['email']))
+        c.execute("DELETE FROM dashboard_users WHERE employee_id=? OR LOWER(TRIM(email))=LOWER(?)",(employee_id,employee_id))
+        _admin_audit(c,'DASHBOARD_USER_DELETED',{'email':target['email'] or employee_id}); c.commit()
+    return {"deleted":True,"session_revoked":True}
 
 @app.get('/api/admin/audit')
 def admin_supply_audit():
