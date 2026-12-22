@@ -27,7 +27,7 @@ from app.auth.permissions import normalize_role
 from app.core.config import PLANT_GROUPS, settings
 from app.database.sqlserver import UniqueConstraintError, db
 
-_auth_logger = logging.getLogger("jsw.auth")
+_auth_logger = logging.getLogger("jsw_prpo.auth")
 
 # Load LDAP authentication once at startup; keep import failures isolated so
 # local testing mode works even if ldap3 is not needed.
@@ -277,44 +277,61 @@ def build_account_payload(account_row, *, display_name_fallback: str = "", email
 
 
 def create_auth_session(account: dict[str, Any], digest: str, employee_key: str, now: datetime.datetime, stamp: str) -> None:
+    network_cutoff = (now - datetime.timedelta(seconds=SESSION_NETWORK_TIMEOUT_SECONDS)).isoformat()
+    idle_cutoff = (now - datetime.timedelta(seconds=SESSION_IDLE_TIMEOUT_SECONDS)).isoformat()
     with db() as c:
-        prune_expired_sessions(c, now)
-        c.commit()
-        c.execute("BEGIN IMMEDIATE")
-        active = c.execute(
-            "SELECT token_hash FROM auth_sessions WHERE employee_key=? AND last_seen_at>=? AND last_activity_at>=? LIMIT 1",
-            (
-                employee_key,
-                (now - datetime.timedelta(seconds=SESSION_NETWORK_TIMEOUT_SECONDS)).isoformat(),
-                (now - datetime.timedelta(seconds=SESSION_IDLE_TIMEOUT_SECONDS)).isoformat(),
-            ),
-        ).fetchone()
-        if active:
-            c.rollback()
-            raise HTTPException(
-                status_code=409,
-                detail="This account already has an active Control Tower session on another browser or device. Log out there, or wait for the session to expire.",
-            )
+        # Keep a lock held by another dashboard request from leaving sign-in
+        # pending indefinitely. SQL Server resets this when the pooled handle is
+        # returned, and we also reset it explicitly below.
+        c.execute("SET LOCK_TIMEOUT 5000")
         try:
-            c.execute(
-                "INSERT INTO auth_sessions(token_hash,user_json,expires_at,created_at,employee_key,last_seen_at,last_activity_at) VALUES(?,?,?,?,?,?,?)",
-                (
-                    digest,
-                    json.dumps(account),
-                    (now + datetime.timedelta(hours=8)).isoformat(),
-                    stamp,
-                    employee_key,
-                    stamp,
-                    stamp,
-                ),
-            )
-        except UniqueConstraintError as exc:
-            c.rollback()
-            raise HTTPException(
-                status_code=409,
-                detail="This account already has an active Control Tower session. Log out there, or wait for the session to expire.",
-            ) from exc
-        c.commit()
+            # A nonblocking read lets us reject a currently active session
+            # without first trying to delete/lock its row (heartbeats update it).
+            existing = c.execute(
+                "SELECT expires_at,last_seen_at,last_activity_at,created_at "
+                "FROM auth_sessions WITH (NOLOCK) WHERE employee_key=?",
+                (employee_key,),
+            ).fetchone()
+            if existing:
+                expires_at = str(existing["expires_at"] or "")
+                last_seen = str(existing["last_seen_at"] or existing["created_at"] or "")
+                last_activity = str(existing["last_activity_at"] or existing["created_at"] or "")
+                if expires_at > now.isoformat() and last_seen >= network_cutoff and last_activity >= idle_cutoff:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="This account already has an active Control Tower session on another browser or device. Log out there, or wait for the session to expire.",
+                    )
+
+            c.execute("BEGIN IMMEDIATE")
+            if existing:
+                # The key predicate uses the employee unique index; cleanup is
+                # limited to this account instead of scanning every session.
+                c.execute("DELETE FROM auth_sessions WHERE employee_key=?", (employee_key,))
+            try:
+                c.execute(
+                    "INSERT INTO auth_sessions(token_hash,user_json,expires_at,created_at,employee_key,last_seen_at,last_activity_at) VALUES(?,?,?,?,?,?,?)",
+                    (
+                        digest,
+                        json.dumps(account),
+                        (now + datetime.timedelta(hours=8)).isoformat(),
+                        stamp,
+                        employee_key,
+                        stamp,
+                        stamp,
+                    ),
+                )
+            except UniqueConstraintError as exc:
+                c.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail="This account already has an active Control Tower session. Log out there, or wait for the session to expire.",
+                ) from exc
+            c.commit()
+        finally:
+            try:
+                c.execute("SET LOCK_TIMEOUT -1")
+            except Exception:
+                c.rollback()
 
 
 def delete_auth_session(token: str) -> None:

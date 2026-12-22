@@ -99,7 +99,6 @@ async def enforce_demo_rbac(request: Request, call_next):
         referer = request.headers.get('referer')
         host = request.headers.get('host', '').casefold()
         source_host = ''
-        source_origin = ''
         from urllib.parse import urlsplit
         try:
             if origin:
@@ -112,22 +111,11 @@ async def enforce_demo_rbac(request: Request, call_next):
             parsed_source = None
         if parsed_source:
             source_host = parsed_source.netloc.casefold()
-            if parsed_source.scheme and parsed_source.netloc:
-                source_origin = f'{parsed_source.scheme.casefold()}://{parsed_source.netloc.casefold()}'
         fetch_site = request.headers.get('sec-fetch-site', '').casefold()
-        public_origin = _APP_SETTINGS.public_origin
-        try:
-            if public_origin:
-                configured = urlsplit(public_origin)
-                expected_origin = f'{configured.scheme.casefold()}://{configured.netloc.casefold()}'
-                origin_mismatch = bool(source_origin and source_origin != expected_origin)
-            else:
-                origin_mismatch = bool(source_host and host and source_host != host)
-        except ValueError:
-            origin_mismatch = True
+        origin_mismatch = bool(source_host and host and source_host != host)
         if fetch_site == 'cross-site' or origin_mismatch:
             return JSONResponse({'detail': 'Cross-origin request rejected.'}, status_code=403)
-        if request.method not in ('GET', 'HEAD', 'OPTIONS') and (not source_host or (not host and not public_origin)):
+        if request.method not in ('GET', 'HEAD', 'OPTIONS') and (not source_host or not host):
             return JSONResponse({'detail': 'Cross-origin request rejected.'}, status_code=403)
     if not path.startswith('/api/') or path in ('/api/auth/config','/api/auth/login','/api/auth/me','/api/auth/heartbeat','/api/auth/logout','/api/build-info'):
         return await call_next(request)
@@ -524,7 +512,7 @@ def step_vertical(step):
     return VERTICAL_MAP.get(key,'Unmapped / Review')
 
 from app.database.sqlserver import db
-from app.core.config import settings as _APP_SETTINGS, validate_production_settings
+from app.core.config import validate_production_settings
 
 def ensure_app_meta(c):
     if not _SCHEMA_READY:

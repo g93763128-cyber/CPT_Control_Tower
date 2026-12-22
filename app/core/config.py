@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 
@@ -27,7 +26,6 @@ class Settings:
     environment: str
     database_backend: str
     auth_provider: str
-    public_origin: str | None
     local_test_password: str | None
     cookie_secure: bool
     ldap_enabled: bool
@@ -48,7 +46,6 @@ class Settings:
             environment=environment,
             database_backend=os.getenv("JSW_DATABASE_BACKEND", "sqlserver").strip().lower(),
             auth_provider=os.getenv("JSW_AUTH_PROVIDER", default_auth).strip().lower(),
-            public_origin=os.getenv("JSW_PUBLIC_ORIGIN", "").strip().rstrip("/") or None,
             local_test_password=os.getenv("JSW_LOCAL_TEST_PASSWORD") or None,
             cookie_secure=_env_bool("JSW_COOKIE_SECURE", "1" if environment == "production" else "0"),
             ldap_enabled=_env_bool("JSW_LDAP_ENABLED", "0"),
@@ -74,16 +71,6 @@ def validate_production_settings(environ: dict[str, str] | None = None) -> None:
         return values.get(name, "0").strip().lower() in {"1", "true", "yes", "on"}
 
     errors: list[str] = []
-    public_origin = values.get("JSW_PUBLIC_ORIGIN", "").strip()
-    if public_origin:
-        try:
-            parsed_origin = urlsplit(public_origin)
-            if (parsed_origin.scheme.lower() != "https" or not parsed_origin.netloc or
-                    parsed_origin.username or parsed_origin.password or
-                    parsed_origin.path not in ("", "/") or parsed_origin.query or parsed_origin.fragment):
-                errors.append("JSW_PUBLIC_ORIGIN must contain only the official HTTPS scheme, host and optional port")
-        except ValueError:
-            errors.append("JSW_PUBLIC_ORIGIN is not a valid URL")
     if values.get("JSW_DATABASE_BACKEND", "sqlserver").strip().lower() != "sqlserver":
         errors.append("JSW_DATABASE_BACKEND must be sqlserver")
     if values.get("JSW_SQLSERVER_ENCRYPT", "yes").strip().lower() != "yes":

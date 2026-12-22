@@ -34,13 +34,11 @@ def test_auth_provider_config_is_public_for_the_sign_in_page():
     assert response.status_code==200
 
 
-def test_login_accepts_configured_public_origin_behind_loopback_proxy(monkeypatch):
-    from types import SimpleNamespace
-    monkeypatch.setattr(legacy, '_APP_SETTINGS', SimpleNamespace(public_origin='https://cptvision.jsw.in:8446'))
+def test_login_accepts_matching_host_origin():
     req=_request('POST','/api/auth/login')
-    req.scope['headers']=[(b'host',b'127.0.0.1:8000'),
+    req.scope['headers']=[(b'host',b'testserver'),
                           (b'content-type',b'application/json'),(b'content-length',b'2'),
-                          (b'origin',b'https://cptvision.jsw.in:8446')]
+                          (b'origin',b'http://testserver')]
     async def next_call(request):
         from starlette.responses import JSONResponse
         return JSONResponse({'ok':True})
@@ -48,21 +46,9 @@ def test_login_accepts_configured_public_origin_behind_loopback_proxy(monkeypatc
     assert response.status_code==200
 
 
-def test_login_accepts_matching_host_when_public_origin_is_not_configured(monkeypatch):
-    from types import SimpleNamespace
-    monkeypatch.setattr(legacy, '_APP_SETTINGS', SimpleNamespace(public_origin=None))
-    async def next_call(request):
-        from starlette.responses import JSONResponse
-        return JSONResponse({'ok':True})
-    response=asyncio.run(legacy.enforce_demo_rbac(_request('POST','/api/auth/login'),next_call))
-    assert response.status_code==200
-
-
-def test_login_still_rejects_origin_outside_configured_public_origin(monkeypatch):
-    from types import SimpleNamespace
-    monkeypatch.setattr(legacy, '_APP_SETTINGS', SimpleNamespace(public_origin='https://cptvision.jsw.in:8446'))
+def test_login_rejects_origin_host_mismatch():
     req=_request('POST','/api/auth/login')
-    req.scope['headers']=[(b'host',b'127.0.0.1:8000'),
+    req.scope['headers']=[(b'host',b'testserver'),
                           (b'content-type',b'application/json'),(b'content-length',b'2'),
                           (b'origin',b'https://other.example.invalid:8446')]
     async def next_call(request):
@@ -72,13 +58,11 @@ def test_login_still_rejects_origin_outside_configured_public_origin(monkeypatch
     assert response.status_code==403
 
 
-def test_login_still_rejects_cross_site_fetch_for_configured_public_origin(monkeypatch):
-    from types import SimpleNamespace
-    monkeypatch.setattr(legacy, '_APP_SETTINGS', SimpleNamespace(public_origin='https://cptvision.jsw.in:8446'))
+def test_login_still_rejects_cross_site_fetch():
     req=_request('POST','/api/auth/login')
-    req.scope['headers']=[(b'host',b'127.0.0.1:8000'),
+    req.scope['headers']=[(b'host',b'testserver'),
                           (b'content-type',b'application/json'),(b'content-length',b'2'),
-                          (b'origin',b'https://cptvision.jsw.in:8446'),(b'sec-fetch-site',b'cross-site')]
+                          (b'origin',b'http://testserver'),(b'sec-fetch-site',b'cross-site')]
     async def next_call(request):
         from starlette.responses import JSONResponse
         return JSONResponse({'ok':True})

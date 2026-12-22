@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import os
+import logging
+import time
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
+
+from app.database.sqlserver import DatabaseError
 
 from app.auth.service import (
     LDAPAuthenticationError,
@@ -28,6 +32,7 @@ from app.auth.service import (
 )
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+_auth_logger = logging.getLogger("jsw_prpo.auth")
 
 
 @router.get("/config")
@@ -59,6 +64,8 @@ async def auth_login(request: Request):
     env = os.getenv("JSW_ENVIRONMENT", "local").strip().lower()
 
     if provider == "ldap":
+        ldap_started = time.perf_counter()
+        _auth_logger.info("LDAP sign-in started")
         try:
             identity = await run_in_threadpool(authenticate_ldap_sync, ad_email, password)
         except LDAPAuthenticationError as exc:
@@ -78,6 +85,9 @@ async def auth_login(request: Request):
                 )
                 else 401
             )
+            # Log the reason category for operators without logging the entered
+            # username or password. The browser still receives the generic 401.
+            _auth_logger.warning("LDAP sign-in rejected status=%s reason=%s", status, message)
             if status == 401:
                 raise HTTPException(
                     status_code=401,
@@ -85,10 +95,20 @@ async def auth_login(request: Request):
                 ) from exc
             raise HTTPException(status_code=status, detail="Directory authentication is temporarily unavailable.") from exc
         except Exception as exc:
+            _auth_logger.exception("LDAP authentication handler failed")
             raise HTTPException(status_code=503, detail="JSW directory authentication is temporarily unavailable.") from exc
 
+        _auth_logger.info("LDAP bind succeeded duration_ms=%.1f", (time.perf_counter() - ldap_started) * 1000)
         clear_rate_limit(attempt_key, ip_key)
+        account_lookup_started = time.perf_counter()
+        _auth_logger.info("SQL dashboard account lookup started")
         account_row = await run_in_threadpool(find_dashboard_account, identity, ad_email)
+        _auth_logger.info(
+            "SQL dashboard account lookup finished duration_ms=%.1f found=%s active=%s",
+            (time.perf_counter() - account_lookup_started) * 1000,
+            bool(account_row),
+            bool(account_row and account_row["active"]),
+        )
         if not account_row or not bool(account_row["active"]):
             return JSONResponse(
                 {
@@ -137,7 +157,19 @@ async def auth_login(request: Request):
     if not employee_key:
         raise HTTPException(status_code=403, detail="Your account has no valid employee identity. Contact the administrator.")
 
-    await run_in_threadpool(create_auth_session, account, digest, employee_key, now, stamp)
+    session_started = time.perf_counter()
+    if provider == "ldap":
+        _auth_logger.info("SQL session creation started")
+    try:
+        await run_in_threadpool(create_auth_session, account, digest, employee_key, now, stamp)
+    except DatabaseError as exc:
+        _auth_logger.error("SQL session creation failed after %.1f ms", (time.perf_counter() - session_started) * 1000)
+        raise HTTPException(
+            status_code=503,
+            detail="SQL Server is temporarily blocking sign-in session creation. Please retry shortly; if it continues, ask IT to check blocking on dbo.auth_sessions.",
+        ) from exc
+    if provider == "ldap":
+        _auth_logger.info("SQL session creation finished duration_ms=%.1f", (time.perf_counter() - session_started) * 1000)
     response = JSONResponse({"authenticated": True, "user": account})
     clear_rate_limit(attempt_key, ip_key)
     cookie_secure = os.getenv("JSW_COOKIE_SECURE", "1" if env == "production" else "0").strip().lower() in {

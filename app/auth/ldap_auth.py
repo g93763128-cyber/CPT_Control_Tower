@@ -77,7 +77,14 @@ def authenticate(email: str, password: str) -> LDAPIdentity:
         except Exception as exc:
             raise LDAPAuthenticationError('Unable to connect securely to the JSW directory. Check network, hostname and certificate trust.') from exc
         if not conn.bind():
-            raise LDAPAuthenticationError('JSW AD email ID or password was not accepted.')
+            # Keep the browser response generic, but retain AD's result code and
+            # short description for administrators troubleshooting the bind.
+            result = conn.result or {}
+            result_code = result.get('result', 'unknown')
+            result_description = str(result.get('description') or 'unknown').replace('\n', ' ').strip()
+            raise LDAPAuthenticationError(
+                f'JSW AD email ID or password was not accepted (LDAP result {result_code}: {result_description}).'
+            )
 
         display_name = employee_no = sam = actual_email = upn = None
         base_dn = (settings.ldap_base_dn or '').strip()

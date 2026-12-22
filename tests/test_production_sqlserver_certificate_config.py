@@ -44,9 +44,3 @@ def test_production_still_requires_encryption_and_valid_certificate_setting():
 
     with pytest.raises(RuntimeError, match="JSW_SQLSERVER_TRUST_CERT must be yes or no"):
         validate_production_settings(_production_settings(JSW_SQLSERVER_TRUST_CERT="invalid"))
-
-
-def test_production_public_origin_is_optional_but_validated_when_set():
-    validate_production_settings(_production_settings())
-    with pytest.raises(RuntimeError, match="JSW_PUBLIC_ORIGIN"):
-        validate_production_settings(_production_settings(JSW_PUBLIC_ORIGIN="https://dashboard.example.invalid/login"))
