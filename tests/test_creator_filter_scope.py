@@ -36,6 +36,17 @@ def test_super_admin_can_manually_add_creator_and_soft_remove():
     assert "@app.patch('/api/admin/supply/creators/{old_name}')" in backend
 
 
+def test_creator_exclusion_uses_temp_table_and_is_not_invalidated_by_role_changes():
+    backend = (ROOT / 'app' / 'legacy.py').read_text(encoding='utf-8')
+    start = backend.index('def _fast_creator_exclusion_sql')
+    end = backend.index('def _supply_creator_exclusion_sql', start)
+    helper = backend[start:end]
+    assert 'rev_key = (dr, inactive_names)' in helper
+    assert 'CREATE TEMP TABLE IF NOT EXISTS excluded_supply_creator_prs' in helper
+    assert 'NOT EXISTS (SELECT 1 FROM excluded_supply_creator_prs' in helper
+    assert 'NOT IN (' not in helper
+
+
 def test_settings_no_longer_contains_visible_dashboard_filter_panel_and_quick_location_is_shared():
     html = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     js = (ROOT / "app/static/js/dashboard.js").read_text(encoding="utf-8")

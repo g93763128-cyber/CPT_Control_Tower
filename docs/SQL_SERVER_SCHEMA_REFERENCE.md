@@ -2,9 +2,9 @@
 
 ## Authority and initialization
 
-The authoritative schema is created and upgraded by `migrate_database.py` using the versioned migrations in `app/database/migrations/`. The runner records checksums in `dbo.schema_migrations`, serializes concurrent runs with a SQL Server application lock, and requires the SQL identity's default schema to be `dbo`. `initialize_sql_schema.py` remains a backward-compatible alias. The baseline migration invokes the application's portable DDL, translated to Microsoft SQL Server through `app/database/sqlserver.py`.
+The schema is initialized by the idempotent bootstrap in `app/database/migrations/__init__.py`, invoked by `run_dashboard.py` before Uvicorn starts. This release has no versioned migration ledger or `dbo.schema_migrations` checksum tracking. The SQL identity must have the required object-creation permissions when tables or indexes are missing. See [SCHEMA_MIGRATIONS.md](SCHEMA_MIGRATIONS.md) for the exact behavior.
 
-**Do not independently create tables from this document.** This file is the human-readable data dictionary; the registered migrations are the executable schema source. Run the migration command for a new database and for each approved release that adds schema changes.
+**Do not independently create tables from this document.** This file is the human-readable data dictionary; the application bootstrap is the executable schema source. Run `run_dashboard.py` for a new database and for approved releases that add schema objects.
 
 ## Database boundary
 
@@ -125,7 +125,7 @@ The SQL Server schema verification checks that required filtered unique indexes 
 
 ## Fresh database expected state
 
-After `migrate_database.py` succeeds on a brand-new database:
+After the schema bootstrap succeeds on a brand-new database:
 
 - All eleven application tables above exist in `dbo`.
 - `snapshot_runs`, `pending_tasks`, `po_records`, and `nfa_denied_cases` contain no report data.

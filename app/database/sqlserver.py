@@ -118,16 +118,16 @@ def _translate_sql_cached(sql: str) -> str:
 def _translate_sql_uncached(sql: str) -> str:
     q = sql.strip()
     q = re.sub(r"^BEGIN\s+IMMEDIATE$", "BEGIN TRANSACTION", q, flags=re.I)
-    # Translate the two bounded SQLite temp-table patterns used for large
+    # Translate the bounded SQLite temp-table patterns used for large
     # PR lookups into connection-local SQL Server #temp tables. Names are
     # allowlisted so user input can never become an identifier here.
     q = re.sub(
-        r"CREATE TEMP TABLE IF NOT EXISTS\s+(requested_pr_numbers|creator_lookup_prs)",
+        r"CREATE TEMP TABLE IF NOT EXISTS\s+(requested_pr_numbers|creator_lookup_prs|excluded_supply_creator_prs)",
         lambda m: f"IF OBJECT_ID(N'tempdb..#{m.group(1)}', N'U') IS NULL CREATE TABLE #{m.group(1)}",
         q,
         flags=re.I,
     )
-    q = re.sub(r"(?<!#)\b(requested_pr_numbers|creator_lookup_prs)\b", r"#\1", q, flags=re.I)
+    q = re.sub(r"(?<!#)\b(requested_pr_numbers|creator_lookup_prs|excluded_supply_creator_prs)\b", r"#\1", q, flags=re.I)
     # SQLite DDL conveniences -> SQL Server DDL.
     q = re.sub(r"CREATE TABLE IF NOT EXISTS\s+(\w+)",
                lambda m: f"IF OBJECT_ID(N'{m.group(1)}', N'U') IS NULL CREATE TABLE {m.group(1)}", q, flags=re.I)
@@ -435,7 +435,7 @@ def _get_engine():
     params = quote_plus(connection)
     _ENGINE = create_engine(
         f"mssql+pyodbc:///?odbc_connect={params}",
-        pool_size=max(5, int(os.getenv("JSW_SQLSERVER_POOL_SIZE", "15"))),
+        pool_size=max(5, int(os.getenv("JSW_SQLSERVER_POOL_SIZE", "20"))),
         max_overflow=max(0, int(os.getenv("JSW_SQLSERVER_MAX_OVERFLOW", "20"))),
         pool_timeout=max(5, int(os.getenv("JSW_SQLSERVER_POOL_TIMEOUT", "30"))),
         pool_recycle=max(300, int(os.getenv("JSW_SQLSERVER_POOL_RECYCLE", "1800"))),

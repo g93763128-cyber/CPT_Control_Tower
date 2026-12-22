@@ -15,8 +15,11 @@ def test_pending_query_department_scope_uses_approved_plant_storage_pairs():
         where, args = [], []
         legacy._append_department_pair_scope(where, args, 'p.')
         assert len(where) == 1
-        assert 'p.plant=? AND p.storage_location_code=?' in where[0]
-        assert args == ['1007', 'C001', '1020', 'C002']
+        assert 'EXISTS (SELECT 1 FROM department_storage_master dept_scope' in where[0]
+        assert 'dept_scope.plant_code=p.plant' in where[0]
+        assert 'dept_scope.storage_location_code=p.storage_location_code' in where[0]
+        assert 'dept_scope.plant_code IN (?,?)' in where[0]
+        assert args == ['BF1', '1007', '1020']
     finally:
         legacy._AUTH_USER.reset(token)
 

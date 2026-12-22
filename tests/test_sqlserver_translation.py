@@ -19,6 +19,20 @@ def test_sqlserver_limit_translation_uses_top():
     assert sql.startswith("SELECT TOP (1)")
     assert " LIMIT " not in sql
 
+def test_excluded_creator_pr_temp_table_translation_uses_connection_local_table():
+    sql, _, _ = adapter()._translate(
+        "CREATE TEMP TABLE IF NOT EXISTS excluded_supply_creator_prs (pr_number TEXT PRIMARY KEY)")
+    assert "IF OBJECT_ID(N'tempdb..#excluded_supply_creator_prs', N'U') IS NULL" in sql
+    assert "CREATE TABLE #excluded_supply_creator_prs (pr_number NVARCHAR(64) PRIMARY KEY)" in sql
+
+    insert_sql, _, _ = adapter()._translate(
+        "INSERT INTO excluded_supply_creator_prs(pr_number) VALUES(?)", ("PR-1",))
+    assert insert_sql == "INSERT INTO #excluded_supply_creator_prs(pr_number) VALUES(?)"
+
+    lookup_sql, _, _ = adapter()._translate(
+        "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM excluded_supply_creator_prs x WHERE x.pr_number=p.pr_number)")
+    assert "FROM #excluded_supply_creator_prs x" in lookup_sql
+
 def test_sqlserver_upsert_translation_uses_merge_and_holdlock():
     sql, params, _ = adapter()._translate(
         "INSERT INTO dashboard_config(config_key,config_value) VALUES('department_mapping',?) "

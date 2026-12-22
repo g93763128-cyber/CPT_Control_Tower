@@ -69,7 +69,8 @@ def authenticate(email: str, password: str) -> LDAPIdentity:
     server = Server(host, port=int(settings.ldap_port), use_ssl=True, tls=tls,
                     get_info=NONE, connect_timeout=int(settings.ldap_connect_timeout))
     conn = Connection(server, user=login, password=password, authentication=SIMPLE,
-                      auto_bind=False, raise_exceptions=False)
+                      auto_bind=False, raise_exceptions=False,
+                      receive_timeout=int(settings.ldap_connect_timeout))
     try:
         try:
             conn.open()

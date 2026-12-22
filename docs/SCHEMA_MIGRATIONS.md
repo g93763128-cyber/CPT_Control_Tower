@@ -1,27 +1,21 @@
-# SQL Server schema migrations
+# SQL Server schema bootstrap and verification
 
-## Operator command
+## Normal application startup
 
-Run from the application root after placing the private IT-managed `.env` file:
+`run_dashboard.py` does not run schema DDL or migrations on every start. FastAPI performs a read-only schema check during startup: it confirms the required tables and filtered unique indexes exist. A missing or incomplete schema causes startup to fail with an error instead of modifying the database.
 
-```powershell
-.venv\Scripts\python.exe migrate_database.py
-```
+This keeps normal restarts on the runtime SQL identity and avoids repeating bootstrap work against a fixed production schema.
 
-`initialize_sql_schema.py` remains a supported alias. Both commands target the existing database configured in `.env`; they do not create a database. The dashboard process does not apply migrations at startup.
+## One-time initialization or approved schema changes
 
-The runner obtains a transaction-owned SQL Server application lock before checking the `dbo` default schema or creating the ledger. Concurrent deployment attempts wait up to 60 seconds for the active migration run to finish. Startup and `/health/ready` compare the recorded schema version with the exact version registered by the running release; both older and newer schemas fail closed.
+The repository has an idempotent bootstrap function, `ensure_latest_schema()`, but it does not use a versioned `dbo.schema_migrations` ledger. On a fresh installation or approved schema change:
 
-## Adding a future schema change
+1. Back up the database and use a deployment window.
+2. Temporarily configure `.env` with the DBA-approved schema identity.
+3. Run `provision_super_admin.py` with the existing/approved administrator email. The command invokes the schema bootstrap and provisions or updates that administrator.
+4. Replace the schema identity in `.env` with the least-privilege web runtime identity.
+5. Start `run_dashboard.py` and verify `/health/ready`.
 
-1. Add a new immutable module such as `app/database/migrations/versions/v0002_add_example_column.py`.
-2. Implement `upgrade()` using the project's SQL Server DB-API adapter and idempotent DDL where practical.
-3. Register the migration with the next integer version in `MIGRATIONS` in `app/database/migrations/__init__.py`.
-4. Add regression tests for the new schema behavior and update `docs/SQL_SERVER_SCHEMA_REFERENCE.md`.
-5. Validate in a non-production SQL Server database, back up production, then run the migration during an approved deployment window.
+The bootstrap does not create the SQL Server database, import Ariba workbooks, or replace retained report snapshots. A fresh database receives empty report tables. Do not run the bootstrap with the web runtime identity.
 
-Never modify a migration that has already been applied. The runner checks SHA-256 checksums of registered migration modules and stops if applied history was edited or the database contains a version unknown to the release. Migration upgrade logic should live in its immutable migration module. The v0001 baseline is a compatibility bridge to the legacy schema initializer; a separate source fingerprint guards its initializer and schema helpers without changing v0001's recorded checksum. Put all later schema work in new migration modules. Migrations are forward-only; a rollback must be a separately reviewed new migration or a tested database restore.
-
-## Version visibility
-
-`GET /api/system/version` reports the deployed build identifier, API version and applied schema version. `GET /health/ready` includes the schema version and fails readiness if the ledger is missing, the schema does not exactly match the release requirement, or the database is unavailable.
+`assert_schema_current()` currently returns the release's constant schema version (`1`); it does not read a migration ledger or verify checksums. `/health/ready` checks database connectivity and the latest snapshot query, while app startup checks required tables and filtered unique indexes.

@@ -222,12 +222,14 @@ async function watchSnapshotUpdates(initialSnapshotId, initialImportedAt, initia
  // Poll committed SQL snapshot metadata and refresh when the importer publishes a new snapshot.
  const originalKey=`${initialSnapshotId??''}|${initialImportedAt??''}`;
  let lastObservedKey=originalKey || `${initialImportedAt||''}|${initialSnapshotCount||0}`;
- let reloadQueued=false,lastConfigRevision=null;
+ let reloadQueued=false,lastConfigRevision=null,pollDelayMs=5000;
  try{const initialConfig=await get('/api/config-status');lastConfigRevision=String(initialConfig.config_revision??'');}catch(e){}
  const poll=async()=>{
   if(reloadQueued)return;
+  if(document.visibilityState==='hidden'){setTimeout(poll,10000);return;}
   try{
    const [st,cfgStatus]=await Promise.all([get('/api/snapshot-status'),get('/api/config-status')]);
+   pollDelayMs=5000;
    const currentConfigRevision=String(cfgStatus.config_revision??'');
    const configChanged=Boolean(lastConfigRevision && currentConfigRevision && currentConfigRevision!==lastConfigRevision);
    if(configChanged){
@@ -262,9 +264,10 @@ async function watchSnapshotUpdates(initialSnapshotId, initialImportedAt, initia
    }
    if(currentKey)lastObservedKey=currentKey;
   }catch(e){
-   // Temporary network errors should not disable live refresh.
+   // Exponential backoff on transient errors (5s -> 10s -> 20s -> 40s -> max 60s).
+   pollDelayMs=Math.min(pollDelayMs*2,60000);
   }finally{
-   if(!reloadQueued)setTimeout(poll,5000);
+   if(!reloadQueued)setTimeout(poll,pollDelayMs);
   }
  };
  setTimeout(poll,2500);
@@ -793,7 +796,8 @@ $('adminAddCreator')?.addEventListener('click',async()=>{const input=$('adminNew
    body.innerHTML=filtered.map(x=>`<tr><td>${esc(x.email||'—')}</td><td>${esc(x.display_name||'—')}</td><td>${esc(({SUPER_ADMIN:'SUPER ADMIN',ALL_DEPARTMENT:'ALL DEPARTMENT',USER_DEPARTMENT:'USER DEPARTMENT'})[x.role]||x.role||'')}</td><td>${esc((x.role==='ALL_DEPARTMENT'||x.role==='SUPER_ADMIN')?'All departments':(x.department||'—'))}</td><td><span class="tag ${x.active?'ok':''}">${x.active?'Active':'Inactive'}</span></td><td class="admin-actions">${x.role==='SUPER_ADMIN'?'<span class="smallnote">Primary administrator</span>':`<button class="btn secondary mini" data-user-edit="${esc(x.email)}">Edit</button>${x.active?` <button class="btn secondary mini" data-user-deactivate="${esc(x.email)}">Deactivate</button>`:` <button class="btn secondary mini" data-user-activate="${esc(x.email)}">Reactivate</button>`} <button class="btn danger mini" data-user-delete="${esc(x.email)}">Remove</button>`}</td></tr>`).join('')||'<tr><td colspan="6">No matching employee assignments found.</td></tr>';
  }
  async function loadUsers(){const body=$('adminUserRows');if(!body)return;body.innerHTML='<tr><td colspan="6">Loading employee assignments…</td></tr>';try{const master=await api('/api/admin/department-master');const deptSelect=$('adminUserDepartment');if(deptSelect){const current=deptSelect.value;deptSelect.innerHTML='<option value="">Select approved department</option>'+master.departments.map(d=>`<option value="${esc(d)}">${esc(d)}</option>`).join('');if(current)deptSelect.value=current;}cachedAdminUsers=await api('/api/admin/users');renderAdminUsers();}catch(e){body.innerHTML=`<tr><td colspan="6">Unable to load employees: ${esc(e.message)}</td></tr>`}}
- $('adminUserSearch')?.addEventListener('input',renderAdminUsers);
+ const debounce=(fn,ms=200)=>{let t;return(...args)=>{clearTimeout(t);t=setTimeout(()=>fn(...args),ms);};};
+ $('adminUserSearch')?.addEventListener('input',debounce(renderAdminUsers,180));
  $('adminUserRoleFilter')?.addEventListener('change',renderAdminUsers);
  $('adminUserStatusFilter')?.addEventListener('change',renderAdminUsers);
  $('adminUserClearFilter')?.addEventListener('click',()=>{if($('adminUserSearch'))$('adminUserSearch').value='';if($('adminUserRoleFilter'))$('adminUserRoleFilter').value='';if($('adminUserStatusFilter'))$('adminUserStatusFilter').value='';renderAdminUsers();});

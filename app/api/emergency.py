@@ -5,16 +5,55 @@ import io
 import zipfile
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
-from openpyxl import Workbook, load_workbook
+from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+from pydantic import BaseModel
 
 from app.auth.permissions import normalize_role
 from app.auth.service import AUTH_USER
 from app.database.sqlserver import db
+from app.services.excel_export import excel_safe as _excel_safe, stream_xlsx
 
 router = APIRouter(tags=["emergency-cases"])
+
+
+class EmergencyCaseRow(BaseModel):
+    id: int | None = None
+    s_no: int | None = None
+    prr: str | None = None
+    pr: str | None = None
+    pr_creator_name: str | None = None
+    prr_date: str | None = None
+    pr_release_date: str | None = None
+    requisitioner_name: str | None = None
+    storage_location: str | None = None
+    department: str | None = None
+    material_code: str | None = None
+    material_description: str | None = None
+    pr_qty: float | None = None
+    pr_value: float | None = None
+    po_number: str | None = None
+    po_status: str | None = None
+    po_date: str | None = None
+    vendor: str | None = None
+    vendor_name: str | None = None
+    plant: str | None = None
+    purchase_group: str | None = None
+    current_status: str | None = None
+    updated_at: str | None = None
+
+
+class EmergencyCasesResponse(BaseModel):
+    total: int
+    completed: int
+    pending: int
+    total_value: float
+    completed_value: float
+    pending_value: float
+    departments: list[str]
+    statuses: list[str]
+    rows: list[EmergencyCaseRow]
 
 
 def _norm_dept_token(value: str) -> str:
@@ -137,7 +176,7 @@ def _query_emergency_cases(
     }
 
 
-@router.get("/api/emergency-cases")
+@router.get("/api/emergency-cases", response_model=EmergencyCasesResponse)
 def get_emergency_cases(
     q: str = "",
     status: str = "",
@@ -201,16 +240,4 @@ def export_emergency_cases_xlsx(
     ws.freeze_panes = "A4"
     ws.auto_filter.ref = f"A3:{get_column_letter(len(headers))}{ws.max_row}"
 
-    bio = io.BytesIO()
-    wb.save(bio)
-    payload = bio.getvalue()
-    with zipfile.ZipFile(io.BytesIO(payload), "r") as zf:
-        if zf.testzip():
-            raise HTTPException(500, "Emergency Cases Excel validation failed.")
-    check = load_workbook(io.BytesIO(payload), read_only=True, data_only=False)
-    check.close()
-    return StreamingResponse(
-        iter([payload]),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="JSW_Emergency_Cases.xlsx"'},
-    )
+    return stream_xlsx(wb, ("Emergency Cases",), "JSW_Emergency_Cases.xlsx")

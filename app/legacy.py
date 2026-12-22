@@ -4,7 +4,7 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from datetime import date, timedelta
 from collections import Counter
-import os, csv, io, re, json, zipfile, hashlib, datetime, threading, sys, secrets, contextvars, time, logging, tempfile
+import os, csv, io, re, json, zipfile, hashlib, datetime, calendar, threading, sys, secrets, contextvars, time, logging, tempfile
 from contextlib import contextmanager
 from starlette.concurrency import run_in_threadpool
 
@@ -21,6 +21,17 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
 from openpyxl.formatting.rule import CellIsRule
 from app.services.department_master import ensure_department_master, lookup_department, MASTER_VERSION as DEPARTMENT_MASTER_VERSION
+from app.services.excel_export import excel_safe as _excel_safe, filter_ongoing_pr_rows, parse_excel_date, stream_xlsx
+from app.services.movement import (
+    MOVEMENT_CACHE as _MOVEMENT_CACHE,
+    VERTICAL_ORDER as _MOVEMENT_VERTICAL_ORDER,
+    build_cache_key as _movement_cache_key,
+    cache_get as _movement_cache_get,
+    cache_set as _movement_cache_set,
+    classify_movement as _classify_movement,
+    normset,
+    prefetch_po_metadata as _prefetch_po_metadata,
+)
 from app.auth.permissions import normalize_role
 
 if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
@@ -28,7 +39,7 @@ if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
 else:
     BASE=Path(__file__).resolve().parents[1]
 app=FastAPI(title='JSW PR-to-PO Control Tower',version='1.0.0',docs_url=None,redoc_url=None,openapi_url=None)
-BUILD_ID='JSW-PRPO-LATEST-SQL-SNAPSHOT-19DEC2026'
+BUILD_ID='JSW-PRPO-PUBLIC-ORIGIN-21DEC2026'
 
 _BF1_STORAGE_LOCATIONS = ('CS-BF MECH','CS-BF INST','CS-BF ELT','CS-BF-OPR','SUB-BF ELT &INST')
 _SCHEMA_READY = False
@@ -88,18 +99,37 @@ async def enforce_demo_rbac(request: Request, call_next):
         referer = request.headers.get('referer')
         host = request.headers.get('host', '').casefold()
         source_host = ''
-        if origin:
-            from urllib.parse import urlsplit
-            source_host = urlsplit(origin).netloc.casefold()
-        elif referer:
-            from urllib.parse import urlsplit
-            source_host = urlsplit(referer).netloc.casefold()
+        source_origin = ''
+        from urllib.parse import urlsplit
+        try:
+            if origin:
+                parsed_source = urlsplit(origin)
+            elif referer:
+                parsed_source = urlsplit(referer)
+            else:
+                parsed_source = None
+        except ValueError:
+            parsed_source = None
+        if parsed_source:
+            source_host = parsed_source.netloc.casefold()
+            if parsed_source.scheme and parsed_source.netloc:
+                source_origin = f'{parsed_source.scheme.casefold()}://{parsed_source.netloc.casefold()}'
         fetch_site = request.headers.get('sec-fetch-site', '').casefold()
-        if fetch_site == 'cross-site' or (source_host and host and source_host != host):
+        public_origin = _APP_SETTINGS.public_origin
+        try:
+            if public_origin:
+                configured = urlsplit(public_origin)
+                expected_origin = f'{configured.scheme.casefold()}://{configured.netloc.casefold()}'
+                origin_mismatch = bool(source_origin and source_origin != expected_origin)
+            else:
+                origin_mismatch = bool(source_host and host and source_host != host)
+        except ValueError:
+            origin_mismatch = True
+        if fetch_site == 'cross-site' or origin_mismatch:
             return JSONResponse({'detail': 'Cross-origin request rejected.'}, status_code=403)
-        if request.method not in ('GET', 'HEAD', 'OPTIONS') and (not source_host or not host):
+        if request.method not in ('GET', 'HEAD', 'OPTIONS') and (not source_host or (not host and not public_origin)):
             return JSONResponse({'detail': 'Cross-origin request rejected.'}, status_code=403)
-    if not path.startswith('/api/') or path in ('/api/auth/login','/api/auth/me','/api/auth/heartbeat','/api/auth/logout','/api/build-info'):
+    if not path.startswith('/api/') or path in ('/api/auth/config','/api/auth/login','/api/auth/me','/api/auth/heartbeat','/api/auth/logout','/api/build-info'):
         return await call_next(request)
     token = request.cookies.get('jsw_prpo_session','')
     user = getattr(request.state, 'authenticated_user', None)
@@ -336,10 +366,10 @@ async def enforce_dashboard_setting_defaults(request: Request, call_next):
 
 _DASHBOARD_API_CACHE={}
 _DASHBOARD_API_CACHE_LOCK=threading.RLock()
-_DASHBOARD_CACHE_TTL_SECONDS=30
+_DASHBOARD_CACHE_TTL_SECONDS=300
 _DASHBOARD_CACHE_PATHS={
     '/api/summary','/api/vertical-owners','/api/filters',
-    '/api/department-options','/api/action-center','/api/action-center/movement','/api/records'
+    '/api/department-options','/api/action-center','/api/action-center/movement','/api/records','/api/movement'
 }
 
 @app.middleware("http")
@@ -494,7 +524,7 @@ def step_vertical(step):
     return VERTICAL_MAP.get(key,'Unmapped / Review')
 
 from app.database.sqlserver import db
-from app.core.config import validate_production_settings
+from app.core.config import settings as _APP_SETTINGS, validate_production_settings
 
 def ensure_app_meta(c):
     if not _SCHEMA_READY:
@@ -530,7 +560,6 @@ def bump_config_revision(c, action, old_value=None, new_value=None):
     ))
     _REV_CACHE["val"] = None
     _SETTINGS_CACHE["cfg"] = None
-    _INACTIVE_CREATOR_CACHE["rev"] = None
     return revision
 
 def require_super_admin():
@@ -635,16 +664,30 @@ def _append_department_pair_scope(where, args, alias='', *, po_table=False):
         args.append(department)
         return
     else:
-        a = alias
+        a = alias or ''
         pairs = user.get('storage_location_pairs') or []
         if not pairs:
             where.append('1=0')
             return
-        pair_sql=[]
-        for pair in pairs:
-            pair_sql.append(f"({a}plant=? AND {a}storage_location_code=?)")
-            args.extend([str(pair.get('plant_code') or ''), str(pair.get('storage_location_code') or '')])
-        where.append('('+' OR '.join(pair_sql)+')')
+        # Resolve the approved plant/storage pairs through the mapping table
+        # instead of expanding every pair into an OR expression. Large
+        # departments can have many mappings; the OR chain can push SQL Server
+        # over its expression-services compilation limit (8632).
+        plants=sorted({str(pair.get('plant_code') or '').strip() for pair in pairs if str(pair.get('plant_code') or '').strip()})
+        if not plants:
+            where.append('1=0')
+            return
+        plant_marks=','.join('?' for _ in plants)
+        where.append(
+            "EXISTS (SELECT 1 FROM department_storage_master dept_scope "
+            "WHERE dept_scope.mapping_status='CONFIRMED' "
+            f"AND dept_scope.plant_code={a}plant "
+            f"AND dept_scope.storage_location_code={a}storage_location_code "
+            "AND LOWER(TRIM(dept_scope.department))=LOWER(TRIM(?)) "
+            f"AND dept_scope.plant_code IN ({plant_marks}))"
+        )
+        args.append(department)
+        args.extend(plants)
 
 
 def _department_user_can_access_pr(c, pr_number, user=None):
@@ -778,24 +821,12 @@ def task_map(c,sid,scope='focus',pr_creator='',vertical='',filters=None,pr_numbe
     for r in rows: out.setdefault(r['pr_number'],[]).append(dict(r))
     return out
 
-def normset(vals):
-    return sorted({str(v).strip() for v in vals if v and str(v).strip()})
-
-_MOVEMENT_CACHE: dict[tuple, dict] = {}
-
-
 def movement_calc(c,old_s,new_s,scope='focus',pr_creator='',vertical='',filters=None,pr_numbers=None):
     filters=filters or {}; pr_numbers=list(dict.fromkeys(str(x).strip() for x in (pr_numbers or []) if str(x).strip()))
     cr, _, dr = _dashboard_cache_revisions()
     auth_user = _AUTH_USER.get() or {}
-    cache_key = (
-        old_s['id'], new_s['id'], scope, pr_creator, vertical,
-        tuple(sorted((str(k), str(v or '')) for k, v in filters.items())),
-        tuple(pr_numbers), cr, dr,
-        str(auth_user.get('role') or ''), str(auth_user.get('department') or ''),
-        tuple(sorted(str(x) for x in (auth_user.get('storage_locations') or []))),
-    )
-    cached = _MOVEMENT_CACHE.get(cache_key)
+    cache_key = _movement_cache_key(old_s['id'], new_s['id'], scope, pr_creator, vertical, filters, pr_numbers, cr, dr, auth_user)
+    cached = _movement_cache_get(cache_key)
     if cached is not None:
         return cached
     # An explicit PR list is an audit-style lookup against the complete two snapshots.
@@ -837,43 +868,20 @@ def movement_calc(c,old_s,new_s,scope='focus',pr_creator='',vertical='',filters=
         eligible=set(old)|set(new); oldpo &= eligible; newpo &= eligible
     if explicit_list:
         oldpo &= set(pr_numbers); newpo &= set(pr_numbers)
-    po_creators_by_snap:dict[int,dict[str,set[str]]]={old_s['id']:{},new_s['id']:{}}
-    po_numbers_by_snap:dict[int,dict[str,set[str]]]={old_s['id']:{},new_s['id']:{}}
-    for r in c.execute(
-        'SELECT snapshot_id, pr_number, po_number, pr_creator_name FROM po_records WHERE snapshot_id IN (?,?) AND pr_number IS NOT NULL',
-        (old_s['id'],new_s['id']),
-    ).fetchall():
-        sid=r['snapshot_id']; pr_no=r['pr_number']
-        po_no=str(r['po_number'] or '').strip()
-        if po_no:
-            po_numbers_by_snap[sid].setdefault(pr_no,set()).add(po_no)
-        cr_name=str(r['pr_creator_name'] or '').strip()
-        if cr_name:
-            po_creators_by_snap[sid].setdefault(pr_no,set()).add(cr_name)
+    po_creators_by_snap, po_numbers_by_snap = _prefetch_po_metadata(c, old_s['id'], new_s['id'])
     result=[]
     pr_population=pr_numbers if explicit_list else sorted(set(old)|set(new)|oldpo|newpo)
     for pr in pr_population:
         a=old.get(pr,[]); b=new.get(pr,[])
         osrc=normset(x['sourcing'] for x in a); nsrc=normset(x['sourcing'] for x in b)
         ostage=normset(x['step_name'] for x in a); nstage=normset(x['step_name'] for x in b)
-        if not a and b: status='New PR'
-        elif pr not in oldpo and pr in newpo: status='PO generated'
-        elif a and b and osrc!=nsrc and len(osrc)==1 and len(nsrc)==1: status='Ownership transferred'
-        elif a and b and osrc!=nsrc: status='Multiple sourcing groups / review'
-        elif a and b and ostage!=nstage: status='Workflow stage changed'
-        elif a and b: status='No movement'
-        elif pr in oldpo and pr not in newpo: status='PO record no longer present / verify'
-        elif a and not b and pr not in newpo: status='No longer pending / verify'
-        elif not a and not b and pr not in oldpo and pr not in newpo: status='Not found in either report'
-        else: continue
+        status=_classify_movement(a, b, pr, oldpo, newpo, osrc, nsrc, ostage, nstage)
+        if not status: continue
         # Derive verticals from each snapshot's actual workflow Step Name using the
         # approved 21-stage mapping. Exception/unmapped labels remain review labels,
         # never a fourth procurement vertical.
-        old_verticals=sorted({step_vertical(x.get('step_name')) for x in a})
-        new_verticals=sorted({step_vertical(x.get('step_name')) for x in b})
-        vertical_order={'GBS':0,'LB':1,'CPT':2,'Exception / Untracked':3,'Unmapped / Review':4}
-        old_verticals.sort(key=lambda x: vertical_order.get(x,9))
-        new_verticals.sort(key=lambda x: vertical_order.get(x,9))
+        old_verticals=sorted({step_vertical(x.get('step_name')) for x in a}, key=lambda x: _MOVEMENT_VERTICAL_ORDER.get(x, 9))
+        new_verticals=sorted({step_vertical(x.get('step_name')) for x in b}, key=lambda x: _MOVEMENT_VERTICAL_ORDER.get(x, 9))
         creator_names=normset([x.get('pr_creator_name') for x in (b or a) if x.get('pr_creator_name')])
         if not creator_names:
             for snap_id in (new_s['id'],old_s['id']):
@@ -917,9 +925,7 @@ def movement_calc(c,old_s,new_s,scope='focus',pr_creator='',vertical='',filters=
                            'to_pending_task_rows_in_selected_cohort':new_cohort_rows,
                            'from_po_pr_count':len(oldpo),'to_po_pr_count':len(newpo),
                            'selected_storage_locations':storage_values}}
-    if len(_MOVEMENT_CACHE) >= 32:
-        _MOVEMENT_CACHE.clear()
-    _MOVEMENT_CACHE[cache_key] = payload
+    _movement_cache_set(cache_key, payload)
     return payload
 
 @app.get('/api/build-info')
@@ -1834,9 +1840,9 @@ def records(q:str='',business:str='',plant:str='',location:str='',sourcing:str='
 
             # Build filters independently for Pending Tasks and PO Analysis.
             _ensure_supply_admin_tables(c)
-            pw=['p.snapshot_id=?',cond_p,_supply_creator_exclusion_sql('p.'),"(LOWER(TRIM(COALESCE(p.step_name,''))) NOT LIKE '1.a verify pr details%' AND LOWER(TRIM(COALESCE(p.step_name,'')))<>'1a. verify pr details')",'1=1'+scope_sql(scope,'p')]; pa=[sid]+qp
+            pw=['p.snapshot_id=?',cond_p,_fast_creator_exclusion_sql(c, 'p.'),"(LOWER(TRIM(COALESCE(p.step_name,''))) NOT LIKE '1.a verify pr details%' AND LOWER(TRIM(COALESCE(p.step_name,'')))<>'1a. verify pr details')",'1=1'+scope_sql(scope,'p')]; pa=[sid]+qp
             _append_department_pair_scope(pw,pa,'p.')
-            ow=['o.snapshot_id=?',cond_o,_supply_creator_exclusion_sql('o.'),'1=1'+scope_sql(scope,'o')]; oa=[sid]+qo
+            ow=['o.snapshot_id=?',cond_o,_fast_creator_exclusion_sql(c, 'o.'),'1=1'+scope_sql(scope,'o')]; oa=[sid]+qo
             _append_department_pair_scope(ow,oa,'o.',po_table=True)
             for value,col in [(business,'business'),(plant,'plant'),(location,'location'),(sourcing,'sourcing'),(step,'step_name'),(tat,'tat_status'),(task_owner,'task_owner'),(storage_location,'storage_location')]:
                 add_filter(pw,pa,value,col,'p.')
@@ -1873,7 +1879,7 @@ def records(q:str='',business:str='',plant:str='',location:str='',sourcing:str='
                 (SELECT GROUP_CONCAT(DISTINCT o.po_number) FROM po_records o WHERE o.snapshot_id=p.snapshot_id AND o.pr_number=p.pr_number) po_numbers,
                 (SELECT MAX(o.po_date) FROM po_records o WHERE o.snapshot_id=p.snapshot_id AND o.pr_number=p.pr_number) po_date,
                 (SELECT GROUP_CONCAT(DISTINCT o.po_creator) FROM po_records o WHERE o.snapshot_id=p.snapshot_id AND o.pr_number=p.pr_number) po_creators
-                FROM pending_tasks p WHERE {' AND '.join(pw)} GROUP BY p.pr_number'''
+                FROM pending_tasks p WHERE {' AND '.join(pw)} GROUP BY p.pr_number,p.snapshot_id'''
             rows=[dict(r) for r in c.execute(pending_sql,pa)]
             seen={str(r['pr_number']) for r in rows}
             ow.append('NOT EXISTS(SELECT 1 FROM pending_tasks p WHERE p.snapshot_id=o.snapshot_id AND p.pr_number=o.pr_number)')
@@ -2342,13 +2348,10 @@ def action_center_movement(business:str='',plant:str='',location:str='',sourcing
         if not d.get('available'):
             return {'weekly_available':False,'stagnant':[],'stagnant_count':None,
                     'message':d.get('message') or 'Weekly comparison baseline is not available yet.'}
-        rows=records('',business,plant,location,sourcing,step,tat,task_owner,pr_creator,storage_location,vertical,'value_desc',100000,0,pr_prefix,scope)['rows']
-        by_pr={r['pr_number']:r for r in rows}
         stagnant=[x for x in d.get('items',[]) if x.get('movement')=='No movement']
         for x in stagnant:
-            row=by_pr.get(x['pr_number'],{})
-            x['pr_value']=row.get('pr_value'); x['tat_days']=row.get('tat_days')
-            x['task_owners']=row.get('task_owners'); x['storage_location']=row.get('storage_location')
+            x['task_owners']=x.get('current_task_owners') or x.get('previous_task_owners')
+            x['storage_location']=x.get('current_storage_locations') or x.get('last_storage_locations')
         stagnant=sorted(stagnant,key=lambda x:(float(x.get('pr_value') or 0),float(x.get('tat_days') or 0)),reverse=True)[:20]
         return {'weekly_available':True,'stagnant':stagnant,
                 'stagnant_count':sum(1 for x in d.get('items',[]) if x.get('movement')=='No movement'),
@@ -2356,23 +2359,6 @@ def action_center_movement(business:str='',plant:str='',location:str='',sourcing
     except Exception as exc:
         return {'weekly_available':False,'stagnant':[],'stagnant_count':None,
                 'message':f'Movement analysis temporarily unavailable: {exc}'}
-
-
-def _excel_safe(value):
-    """Normalize text and prevent report data from becoming spreadsheet formulas."""
-    if value is None:
-        return None
-    if isinstance(value, (int, float, bool)):
-        return value
-    text = str(value)
-    # XML 1.0 disallows most C0 controls and unpaired surrogate code points.
-    text = ''.join(ch for ch in text
-                   if ch in '\t\n\r' or ord(ch) >= 32)
-    text = ''.join(ch for ch in text
-                   if not (0xD800 <= ord(ch) <= 0xDFFF))
-    if re.match(r"^[\s]*[=+\-@]", text):
-        text = "'" + text
-    return text[:32767]
 
 
 @app.get('/api/weekly-followup.xlsx')
@@ -2504,23 +2490,9 @@ def weekly_followup_xlsx(from_date:str|None=None,to_date:str|None=None,scope:str
     ws.oddFooter.right.text='Page &P of &N'
     ws.sheet_properties.pageSetUpPr.autoPageBreaks=False
 
-    # Build and validate the OOXML package before sending it to the browser.
-    bio=io.BytesIO()
-    wb.save(bio)
-    payload=bio.getvalue()
-    with zipfile.ZipFile(io.BytesIO(payload),'r') as package:
-        bad_member=package.testzip()
-        if bad_member:
-            raise HTTPException(500,f'Excel export validation failed: {bad_member}')
-    # Re-open the generated workbook in read_only mode as a structural validation pass.
-    check=load_workbook(io.BytesIO(payload),read_only=True,data_only=False)
-    if 'Weekly Follow-up' not in check.sheetnames:
-        raise HTTPException(500,'Excel export validation failed: report sheet missing')
-    check.close()
-
+    # Build, validate, and stream the OOXML package.
     filename=f"JSW_PR_PO_Weekly_Followup_{result.get('from_date','')}_to_{result.get('to_date','')}.xlsx"
-    headers_out={'Content-Disposition':f'attachment; filename="{filename}"'}
-    return StreamingResponse(iter([payload]),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers=headers_out)
+    return stream_xlsx(wb, ('Weekly Follow-up',), filename)
 
 
 @app.get('/api/creator-report.xlsx')
@@ -2674,19 +2646,7 @@ def vertical_workload_export_xlsx(q:str='',business:str='',plant:str='',location
     for label in ('CPT', 'GBS', 'COMMERCIAL'):
         add_sheet(wb.create_sheet(label), label, unique_prs(rows_by_vertical[label]))
 
-    bio = io.BytesIO(); wb.save(bio); payload = bio.getvalue()
-    try:
-        with zipfile.ZipFile(io.BytesIO(payload), 'r') as package:
-            bad_member = package.testzip()
-            if bad_member: raise ValueError(f'Corrupt XLSX member: {bad_member}')
-        check = load_workbook(io.BytesIO(payload), read_only=True, data_only=False)
-        expected = ['All Verticals', 'CPT', 'GBS', 'COMMERCIAL']
-        if check.sheetnames != expected: raise ValueError('Vertical workload workbook is missing a required worksheet.')
-        check.close()
-    except Exception as exc:
-        raise HTTPException(500, f'Vertical workload Excel validation failed: {exc}')
-    return StreamingResponse(iter([payload]), media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        headers={'Content-Disposition':'attachment; filename="JSW_Vertical_Workload_CPT_GBS_COMMERCIAL.xlsx"'})
+    return stream_xlsx(wb, ('All Verticals', 'CPT', 'GBS', 'COMMERCIAL'), 'JSW_Vertical_Workload_CPT_GBS_COMMERCIAL.xlsx')
 
 
 @app.get('/api/vertical-owner-export.xlsx')
@@ -2707,11 +2667,7 @@ def export_xlsx(q:str='',business:str='',plant:str='',location:str='',sourcing:s
     data=records(q,business,plant,location,sourcing,step,tat,task_owner,pr_creator,storage_location,vertical,sort_by,500000,0,pr_prefix,scope)
     rows=data.get('rows',[])
     if pending_only:
-        rows=[
-            r for r in rows
-            if not str(r.get('po_numbers') or '').strip()
-            and str(r.get('po_status') or '').strip().casefold() != 'po generated'
-        ]
+        rows=filter_ongoing_pr_rows(rows)
     wb=Workbook(); ws=wb.active; ws.title='PR Search Results'
     headers=['PR Number','PR Value (₹)','Procurement Vertical','PR Creator Name','Business','Plant','Location','Current Stage','Workflow Vertical','Task Owner(s)','PO Status','PO Number(s)','PO Date','PO Creator(s)','Department / Storage Location','Material Description','Project ID','RFQ','TAT Status','TAT Days']
     ws.append(['JSW STEEL | PR-TO-PO CONTROL TOWER'])
@@ -2724,13 +2680,7 @@ def export_xlsx(q:str='',business:str='',plant:str='',location:str='',sourcing:s
         values[0]=str(values[0] or '')  # PR identifiers must never become scientific notation.
         values[8]=str(values[8] or '').replace('LB','COMMERCIAL')
         values[10]='PO generated' if po else 'Pending'
-        raw_date=values[12]
-        if raw_date:
-            try:
-                values[12]=datetime.datetime.fromisoformat(str(raw_date).replace('Z','+00:00')).date()
-            except Exception:
-                try: values[12]=datetime.datetime.strptime(str(raw_date)[:10],'%Y-%m-%d').date()
-                except Exception: pass
+        values[12]=parse_excel_date(values[12])
         ws.append([_excel_safe(v) for v in values])
 
     navy='062B57'; blue='1769AA'; pale='EAF2F8'; white='FFFFFF'; grey='D8E2EC'
@@ -2798,27 +2748,11 @@ def export_xlsx(q:str='',business:str='',plant:str='',location:str='',sourcing:s
     ws.sheet_format.defaultRowHeight=21
     ws.freeze_panes='A4'
     ws.auto_filter.ref=f'A3:T{ws.max_row}'
-    # Validate the generated XLSX package before returning it. This catches
-    # malformed OOXML early rather than asking desktop Excel to repair the file.
-    bio=io.BytesIO(); wb.save(bio)
-    payload=bio.getvalue()
-    try:
-        with zipfile.ZipFile(io.BytesIO(payload),'r') as package:
-            bad_member=package.testzip()
-            if bad_member:
-                raise ValueError(f'Corrupt XLSX member: {bad_member}')
-        check=load_workbook(io.BytesIO(payload),read_only=True,data_only=False)
-        if 'PR Search Results' not in check.sheetnames:
-            raise ValueError('PR Search Results sheet missing')
-        check.close()
-    except Exception as exc:
-        raise HTTPException(500,f'Excel export validation failed: {exc}')
     out_name = 'JSW_PR_PO_Search_Results_Formatted.xlsx'
     if vertical in ('CPT', 'GBS', 'LB') and not task_owner:
         label = 'COMMERCIAL' if vertical == 'LB' else vertical
         out_name = f'JSW_{label}_Workload.xlsx'
-    return StreamingResponse(iter([payload]),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        headers={'Content-Disposition':f'attachment; filename="{out_name}"'})
+    return stream_xlsx(wb, ('PR Search Results',), out_name)
 
 @app.get('/api/export.csv')
 def export_csv(q:str='',business:str='',plant:str='',location:str='',sourcing:str='',step:str='',tat:str='',task_owner:str='',pr_creator:str='',storage_location:str='',vertical:str='',sort_by:str='tat_desc',pr_prefix:str='supply',scope:str='focus'):
@@ -2911,7 +2845,10 @@ def _create_database_schema():
         ensure_settings(c)
         load_department_mapping(c)
         _ensure_supply_admin_tables(c)
-        _ensure_auth_sessions(c, prune_expired=True)
+        # Expired sessions are pruned during login by create_auth_session().
+        # Avoid scanning/deleting the session table during schema bootstrap,
+        # which can delay every application restart on a busy SQL Server.
+        _ensure_auth_sessions(c)
         # Keep one session per employee even when simultaneous login requests
         # race on separate SQL Server connections. Remove legacy duplicates
         # before enforcing this invariant with a filtered unique index.
@@ -2972,7 +2909,56 @@ def startup_database_schema():
     try:
         verify_database_schema()
     except Exception as exc:
-        raise RuntimeError('SQL schema is missing, incomplete, or at the wrong version. Restart with run_dashboard.py and check the configured SQL connection and permissions.') from exc
+        raise RuntimeError('SQL schema is missing, incomplete, or at the wrong version. Apply the one-time schema bootstrap, then restart the dashboard and verify the SQL connection and permissions.') from exc
+    _start_config_audit_retention()
+
+
+CONFIG_AUDIT_RETENTION_MONTHS = 2
+CONFIG_AUDIT_RETENTION_INTERVAL_SECONDS = 24 * 60 * 60
+_CONFIG_AUDIT_RETENTION_LOCK = threading.Lock()
+_CONFIG_AUDIT_RETENTION_STARTED = False
+
+
+def _config_audit_cutoff(now=None):
+    """Return the local timestamp two calendar months before now."""
+    now = now or datetime.datetime.now()
+    month_index = now.year * 12 + now.month - 1 - CONFIG_AUDIT_RETENTION_MONTHS
+    year, month_zero = divmod(month_index, 12)
+    month = month_zero + 1
+    day = min(now.day, calendar.monthrange(year, month)[1])
+    return now.replace(year=year, month=month, day=day).isoformat(timespec='seconds')
+
+
+def prune_config_audit_log(now=None):
+    """Delete configuration audit rows older than the two-month retention window."""
+    cutoff = _config_audit_cutoff(now)
+    with db() as c:
+        result = c.execute("DELETE FROM config_audit_log WHERE changed_at < ?", (cutoff,))
+        deleted = max(0, int(result.rowcount or 0))
+        c.commit()
+    return deleted
+
+
+def _start_config_audit_retention():
+    global _CONFIG_AUDIT_RETENTION_STARTED
+    with _CONFIG_AUDIT_RETENTION_LOCK:
+        if _CONFIG_AUDIT_RETENTION_STARTED:
+            return
+        _CONFIG_AUDIT_RETENTION_STARTED = True
+
+    audit_logger = logging.getLogger('jsw_prpo')
+
+    def run_retention():
+        while True:
+            try:
+                deleted = prune_config_audit_log()
+                if deleted:
+                    audit_logger.info('Configuration audit retention deleted %s row(s) older than two months', deleted)
+            except Exception:
+                audit_logger.exception('Configuration audit retention cleanup failed')
+            time.sleep(CONFIG_AUDIT_RETENTION_INTERVAL_SECONDS)
+
+    threading.Thread(target=run_retention, name='config-audit-retention', daemon=True).start()
 
 @app.get('/api/config-status')
 def config_status():
@@ -3054,49 +3040,61 @@ def _ensure_supply_admin_tables(c):
         c.execute("UPDATE dashboard_users SET role='USER_DEPARTMENT' WHERE UPPER(TRIM(role))='DEPARTMENT_USER'")
 
 _INACTIVE_CREATOR_CACHE: dict[str, object] = {"rev": None, "excluded_prs": ()}
+_INACTIVE_CREATOR_CACHE_LOCK = threading.Lock()
 
 
 def _fast_creator_exclusion_sql(c, alias='pending_tasks.'):
-    cr, _, dr = _dashboard_cache_revisions()
-    rev_key = (cr, dr)
-    if _INACTIVE_CREATOR_CACHE["rev"] != rev_key:
-        inactive_names = [
-            str(r[0]).strip().lower()
-            for r in c.execute("SELECT creator_name FROM supply_creator_master WHERE status='INACTIVE'").fetchall()
-            if r[0] and str(r[0]).strip()
-        ]
-        excluded: set[str] = set()
-        if inactive_names:
-            ph = ",".join("?" * len(inactive_names))
-            for sql in (
-                f"SELECT DISTINCT pr_number FROM pending_tasks WHERE pr_number IS NOT NULL AND LOWER(TRIM(COALESCE(pr_creator_name,''))) IN ({ph})",
-                f"SELECT DISTINCT pr_number FROM po_records WHERE pr_number IS NOT NULL AND LOWER(TRIM(COALESCE(pr_creator_name,''))) IN ({ph})",
-                f"SELECT DISTINCT pr_number FROM pending_tasks WHERE snapshot_id=(SELECT id FROM snapshot_runs ORDER BY report_date DESC,id DESC LIMIT 1) AND pr_number IS NOT NULL AND LOWER(TRIM(COALESCE(task_owner,''))) IN ({ph})",
-            ):
-                excluded.update(str(r[0]).strip() for r in c.execute(sql, inactive_names).fetchall() if r[0])
-            id_pairs = []
-            if "sagar gupta" in inactive_names:
-                id_pairs.append("01095091")
-            if "priyanka k yengandalwar" in inactive_names:
-                id_pairs.append("01092322")
-            if id_pairs:
-                iph = ",".join("?" * len(id_pairs))
-                for sql in (
-                    f"SELECT DISTINCT pr_number FROM pending_tasks WHERE pr_number IS NOT NULL AND TRIM(COALESCE(pr_creator,'')) IN ({iph})",
-                    f"SELECT DISTINCT pr_number FROM po_records WHERE pr_number IS NOT NULL AND TRIM(COALESCE(pr_creator,'')) IN ({iph})",
-                ):
-                    excluded.update(str(r[0]).strip() for r in c.execute(sql, id_pairs).fetchall() if r[0])
-        _INACTIVE_CREATOR_CACHE["rev"] = rev_key
-        _INACTIVE_CREATOR_CACHE["excluded_prs"] = tuple(sorted(excluded))
-    excluded_prs: tuple[str, ...] = _INACTIVE_CREATOR_CACHE["excluded_prs"]  # type: ignore[assignment]
-    if not excluded_prs:
-        return "1=1"
+    _, _, dr = _dashboard_cache_revisions()
+    inactive_names = tuple(sorted(
+        str(r[0]).strip().lower()
+        for r in c.execute("SELECT creator_name FROM supply_creator_master WHERE status='INACTIVE'").fetchall()
+        if r[0] and str(r[0]).strip()
+    ))
+    # Role/settings changes should not invalidate the creator exclusion cohort.
+    # Only a new report snapshot or a changed inactive-name set can change it.
+    rev_key = (dr, inactive_names)
+    # Compute the large cohort once per process revision, then load it into the
+    # request's temp table once. This avoids both repeated history scans and the
+    # huge SQL literal lists that caused SQL Server error 8632.
+    with _INACTIVE_CREATOR_CACHE_LOCK:
+        if _INACTIVE_CREATOR_CACHE["rev"] != rev_key:
+            excluded: set[str] = set()
+            if inactive_names:
+                ph = ",".join("?" * len(inactive_names))
+                sqls = (
+                    f"SELECT DISTINCT pr_number FROM pending_tasks WHERE pr_number IS NOT NULL AND LOWER(TRIM(COALESCE(pr_creator_name,''))) IN ({ph})",
+                    f"SELECT DISTINCT pr_number FROM po_records WHERE pr_number IS NOT NULL AND LOWER(TRIM(COALESCE(pr_creator_name,''))) IN ({ph})",
+                    f"SELECT DISTINCT pr_number FROM pending_tasks WHERE snapshot_id=(SELECT id FROM snapshot_runs ORDER BY report_date DESC,id DESC LIMIT 1) AND pr_number IS NOT NULL AND LOWER(TRIM(COALESCE(task_owner,''))) IN ({ph})",
+                )
+                for query in sqls:
+                    excluded.update(str(r[0]).strip() for r in c.execute(query, inactive_names).fetchall() if r[0])
+                id_pairs = []
+                if "sagar gupta" in inactive_names:
+                    id_pairs.append("01095091")
+                if "priyanka k yengandalwar" in inactive_names:
+                    id_pairs.append("01092322")
+                if id_pairs:
+                    iph = ",".join("?" * len(id_pairs))
+                    for query in (
+                        f"SELECT DISTINCT pr_number FROM pending_tasks WHERE pr_number IS NOT NULL AND TRIM(COALESCE(pr_creator,'')) IN ({iph})",
+                        f"SELECT DISTINCT pr_number FROM po_records WHERE pr_number IS NOT NULL AND TRIM(COALESCE(pr_creator,'')) IN ({iph})",
+                    ):
+                        excluded.update(str(r[0]).strip() for r in c.execute(query, id_pairs).fetchall() if r[0])
+            _INACTIVE_CREATOR_CACHE["excluded_prs"] = tuple(sorted(excluded))
+            _INACTIVE_CREATOR_CACHE["rev"] = rev_key
+        excluded_prs = _INACTIVE_CREATOR_CACHE["excluded_prs"]
+
+    if getattr(c, "_excluded_creator_prs_loaded_rev", None) != rev_key:
+        c.execute('CREATE TEMP TABLE IF NOT EXISTS excluded_supply_creator_prs (pr_number TEXT PRIMARY KEY)')
+        c.execute('DELETE FROM excluded_supply_creator_prs')
+        if excluded_prs:
+            c.executemany(
+                'INSERT INTO excluded_supply_creator_prs(pr_number) VALUES(?)',
+                [(pr_number,) for pr_number in excluded_prs],
+            )
+        c._excluded_creator_prs_loaded_rev = rev_key
     a = alias or "pending_tasks."
-    clauses = []
-    for i in range(0, len(excluded_prs), 500):
-        chunk = ",".join("'" + p.replace("'", "''") + "'" for p in excluded_prs[i : i + 500])
-        clauses.append(f"COALESCE({a}pr_number,'') NOT IN ({chunk})")
-    return "(" + " AND ".join(clauses) + ")"
+    return f"NOT EXISTS (SELECT 1 FROM excluded_supply_creator_prs excluded_creator WHERE excluded_creator.pr_number={a}pr_number)"
 
 
 def _supply_creator_exclusion_sql(alias='pending_tasks.'):
@@ -3134,11 +3132,15 @@ def _supply_creator_exclusion_sql(alias='pending_tasks.'):
 
 def _is_supply_creator_excluded(c, pr_number):
     _ensure_supply_admin_tables(c)
+    excl_p=_fast_creator_exclusion_sql(c, 'p.')
+    if excl_p=='1=1':
+        return False
     row=c.execute(f"""SELECT 1 FROM pending_tasks p
-        WHERE p.pr_number=? AND NOT ({_supply_creator_exclusion_sql('p.')}) LIMIT 1""",(str(pr_number),)).fetchone()
+        WHERE p.pr_number=? AND NOT ({excl_p}) LIMIT 1""",(str(pr_number),)).fetchone()
     if row: return True
+    excl_o=_fast_creator_exclusion_sql(c, 'o.')
     row=c.execute(f"""SELECT 1 FROM po_records o
-        WHERE o.pr_number=? AND NOT ({_supply_creator_exclusion_sql('o.')}) LIMIT 1""",(str(pr_number),)).fetchone()
+        WHERE o.pr_number=? AND NOT ({excl_o}) LIMIT 1""",(str(pr_number),)).fetchone()
     return bool(row)
 
 
@@ -3157,7 +3159,6 @@ def _admin_audit(c, action, details):
     revision=bump_config_revision(c, action, None, details)
     _REV_CACHE["val"] = None
     _SETTINGS_CACHE["cfg"] = None
-    _INACTIVE_CREATOR_CACHE["rev"] = None
     return revision
 
 def _refresh_supply_creator_discovery(c, force=False):
@@ -3278,104 +3279,12 @@ async def admin_update_supply_creator(old_name: str, request: Request):
         _sync_supply_creator_defaults(c); _admin_audit(c,'SUPPLY_CREATOR_UPDATED',{'old_name':old_name,'new_name':new_name,'status':status}); c.commit()
     return {"saved":True}
 
-@app.get('/api/admin/users')
-def admin_list_users():
-    require_super_admin()
-    with db() as c:
-        _ensure_supply_admin_tables(c)
-        rows=c.execute("SELECT employee_id,display_name,role,department,plant_codes_json,active,updated_at,email FROM dashboard_users ORDER BY LOWER(email)").fetchall()
-        return [{'email':r['email'] or r['employee_id'],'display_name':r['display_name'],'role':r['role'],'department':r['department'],'plant_codes':json.loads(r['plant_codes_json']),'active':bool(r['active']),'updated_at':r['updated_at']} for r in rows]
-
-@app.post('/api/admin/users')
-async def admin_save_user(request: Request):
-    require_super_admin()
-    p=await request.json()
-    email=str(p.get('email','')).strip().lower()
-    role=normalize_role(p.get('role',''))
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email): raise HTTPException(400,'Enter a valid JSW company email ID.')
-    if role not in ('USER_DEPARTMENT','ALL_DEPARTMENT'): raise HTTPException(400,'Employee access supports only USER DEPARTMENT and ALL DEPARTMENT. The single SUPER ADMIN is provisioned separately.')
-    # Employee access is department-based, not individually plant-assigned.
-    plants=list(SUPPLY_PLANT_MASTER)
-    department=str(p.get('department','')).strip()
-    if role=='USER_DEPARTMENT' and not department: raise HTTPException(400,'Department User requires a department.')
-    if role=='USER_DEPARTMENT':
-        with db() as master_conn:
-            _ensure_department_master(master_conn)
-            approved={str(r[0]).strip().casefold() for r in master_conn.execute("SELECT DISTINCT department FROM department_storage_master WHERE mapping_status='CONFIRMED'")}
-        if department.casefold() not in approved: raise HTTPException(400,'Select a department from the approved Supply department master.')
-    if role=='ALL_DEPARTMENT': department=''
-    # Both employee roles cover all configured plants; department users are
-    # constrained by their approved department mapping at query time.
-    now=datetime.datetime.now().isoformat(timespec='seconds')
-    account_key=email
-    with db() as c:
-        _ensure_supply_admin_tables(c)
-        existing=c.execute("SELECT employee_id,role FROM dashboard_users WHERE LOWER(TRIM(email))=LOWER(?) LIMIT 1",(email,)).fetchone()
-        if existing and str(existing['role']).upper()=='SUPER_ADMIN':
-            raise HTTPException(400,'The primary Super Admin account is managed separately and cannot be changed here.')
-        account_key=str(existing['employee_id']) if existing else email
-        c.execute("""INSERT INTO dashboard_users(employee_id,display_name,role,department,plant_codes_json,active,updated_at,email)
-            VALUES(?,?,?,?,?,1,?,?) ON CONFLICT(employee_id) DO UPDATE SET display_name=excluded.display_name,
-            role=excluded.role,department=excluded.department,plant_codes_json=excluded.plant_codes_json,
-            email=excluded.email,active=1,updated_at=excluded.updated_at""",
-            (account_key,str(p.get('display_name','')).strip(),role,department,json.dumps(plants),now,email))
-        # Any access edit revokes the user's existing browser session. They must
-        # authenticate again and receive the newly published role/scope.
-        _ensure_auth_sessions(c)
-        c.execute("DELETE FROM auth_sessions WHERE LOWER(TRIM(employee_key)) IN (LOWER(?),LOWER(?))", (account_key, email))
-        _admin_audit(c,'DASHBOARD_USER_SAVED',{'email':email,'role':role,'department':department,'plants':plants}); c.commit()
-    return {"saved":True,"email":email,"role":role,"plant_codes":plants,"session_revoked":True}
-
-@app.post('/api/admin/users/{employee_id}/deactivate')
-def admin_deactivate_user(employee_id: str):
-    require_super_admin()
-    with db() as c:
-        _ensure_supply_admin_tables(c)
-        target=c.execute("SELECT employee_id,email,role FROM dashboard_users WHERE employee_id=? OR LOWER(TRIM(email))=LOWER(?) LIMIT 1",(employee_id,employee_id)).fetchone()
-        if target and str(target['role']).upper()=='SUPER_ADMIN':
-            raise HTTPException(400,'The primary Super Admin cannot be deactivated from Employee Access Management.')
-        c.execute("UPDATE dashboard_users SET active=0,updated_at=? WHERE employee_id=? OR LOWER(TRIM(email))=LOWER(?)",(datetime.datetime.now().isoformat(timespec='seconds'),employee_id,employee_id))
-        _ensure_auth_sessions(c)
-        if target:
-            c.execute("DELETE FROM auth_sessions WHERE LOWER(TRIM(employee_key)) IN (LOWER(?),LOWER(?))",
-                      (target['employee_id'],target['email']))
-        _admin_audit(c,'DASHBOARD_USER_DEACTIVATED',{'email':target['email'] if target else employee_id}); c.commit()
-    return {"saved":True,"session_revoked":True}
-
-@app.post('/api/admin/users/{employee_id}/activate')
-def admin_activate_user(employee_id: str):
-    require_super_admin()
-    with db() as c:
-        _ensure_supply_admin_tables(c)
-        target=c.execute("SELECT employee_id,email,role FROM dashboard_users WHERE employee_id=? OR LOWER(TRIM(email))=LOWER(?) LIMIT 1",(employee_id,employee_id)).fetchone()
-        if not target:
-            raise HTTPException(404,'Employee account not found.')
-        c.execute("UPDATE dashboard_users SET active=1,updated_at=? WHERE employee_id=? OR LOWER(TRIM(email))=LOWER(?)",(datetime.datetime.now().isoformat(timespec='seconds'),employee_id,employee_id))
-        _admin_audit(c,'DASHBOARD_USER_REACTIVATED',{'email':target['email'] or employee_id}); c.commit()
-    return {"saved":True}
-
-@app.post('/api/admin/users/{employee_id}/delete')
-@app.delete('/api/admin/users/{employee_id}')
-def admin_delete_user(employee_id: str):
-    require_super_admin()
-    with db() as c:
-        _ensure_supply_admin_tables(c)
-        target=c.execute("SELECT employee_id,email,role FROM dashboard_users WHERE employee_id=? OR LOWER(TRIM(email))=LOWER(?) LIMIT 1",(employee_id,employee_id)).fetchone()
-        if not target:
-            raise HTTPException(404,'Employee account not found.')
-        if str(target['role']).upper()=='SUPER_ADMIN':
-            raise HTTPException(400,'The primary Super Admin cannot be removed from Employee Access Management.')
-        _ensure_auth_sessions(c)
-        c.execute("DELETE FROM auth_sessions WHERE LOWER(TRIM(employee_key)) IN (LOWER(?),LOWER(?))",
-                  (target['employee_id'],target['email']))
-        c.execute("DELETE FROM dashboard_users WHERE employee_id=? OR LOWER(TRIM(email))=LOWER(?)",(employee_id,employee_id))
-        _admin_audit(c,'DASHBOARD_USER_DELETED',{'email':target['email'] or employee_id}); c.commit()
-    return {"deleted":True,"session_revoked":True}
-
-@app.get('/api/admin/audit')
-def admin_supply_audit():
-    require_super_admin()
-    with db() as c:
-        _ensure_supply_admin_tables(c); ensure_app_meta(c)
-        rows=c.execute("SELECT actor_employee_id,actor_role,action,changed_at,new_value FROM config_audit_log ORDER BY id DESC LIMIT 100").fetchall()
-        return [dict(r) for r in rows]
+# Re-exported from app.api.admin (mounted in app.main) for backward compatibility.
+from app.api.admin import (  # noqa: E402,F401
+    admin_activate_user,
+    admin_deactivate_user,
+    admin_delete_user,
+    admin_list_users,
+    admin_save_user,
+    admin_supply_audit,
+)

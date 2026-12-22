@@ -26,6 +26,72 @@ def test_admin_read_endpoints_are_super_admin_only(monkeypatch):
         assert response.status_code==403
 
 
+def test_auth_provider_config_is_public_for_the_sign_in_page():
+    async def next_call(request):
+        from starlette.responses import JSONResponse
+        return JSONResponse({'ok':True})
+    response=asyncio.run(legacy.enforce_demo_rbac(_request(path='/api/auth/config'),next_call))
+    assert response.status_code==200
+
+
+def test_login_accepts_configured_public_origin_behind_loopback_proxy(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(legacy, '_APP_SETTINGS', SimpleNamespace(public_origin='https://cptvision.jsw.in:8446'))
+    req=_request('POST','/api/auth/login')
+    req.scope['headers']=[(b'host',b'127.0.0.1:8000'),
+                          (b'content-type',b'application/json'),(b'content-length',b'2'),
+                          (b'origin',b'https://cptvision.jsw.in:8446')]
+    async def next_call(request):
+        from starlette.responses import JSONResponse
+        return JSONResponse({'ok':True})
+    response=asyncio.run(legacy.enforce_demo_rbac(req,next_call))
+    assert response.status_code==200
+
+
+def test_login_accepts_matching_host_when_public_origin_is_not_configured(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(legacy, '_APP_SETTINGS', SimpleNamespace(public_origin=None))
+    async def next_call(request):
+        from starlette.responses import JSONResponse
+        return JSONResponse({'ok':True})
+    response=asyncio.run(legacy.enforce_demo_rbac(_request('POST','/api/auth/login'),next_call))
+    assert response.status_code==200
+
+
+def test_login_still_rejects_origin_outside_configured_public_origin(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(legacy, '_APP_SETTINGS', SimpleNamespace(public_origin='https://cptvision.jsw.in:8446'))
+    req=_request('POST','/api/auth/login')
+    req.scope['headers']=[(b'host',b'127.0.0.1:8000'),
+                          (b'content-type',b'application/json'),(b'content-length',b'2'),
+                          (b'origin',b'https://other.example.invalid:8446')]
+    async def next_call(request):
+        from starlette.responses import JSONResponse
+        return JSONResponse({'ok':True})
+    response=asyncio.run(legacy.enforce_demo_rbac(req,next_call))
+    assert response.status_code==403
+
+
+def test_login_still_rejects_cross_site_fetch_for_configured_public_origin(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(legacy, '_APP_SETTINGS', SimpleNamespace(public_origin='https://cptvision.jsw.in:8446'))
+    req=_request('POST','/api/auth/login')
+    req.scope['headers']=[(b'host',b'127.0.0.1:8000'),
+                          (b'content-type',b'application/json'),(b'content-length',b'2'),
+                          (b'origin',b'https://cptvision.jsw.in:8446'),(b'sec-fetch-site',b'cross-site')]
+    async def next_call(request):
+        from starlette.responses import JSONResponse
+        return JSONResponse({'ok':True})
+    response=asyncio.run(legacy.enforce_demo_rbac(req,next_call))
+    assert response.status_code==403
+
+
+def test_config_audit_retention_uses_two_calendar_months():
+    from datetime import datetime
+    assert legacy._config_audit_cutoff(datetime(2026, 5, 31, 12, 30, 0)) == '2026-03-31T12:30:00'
+    assert legacy._config_audit_cutoff(datetime(2024, 4, 30, 12, 30, 0)) == '2024-02-29T12:30:00'
+
+
 def test_all_department_is_read_only_for_mutating_api(monkeypatch):
     async def passthrough(fn,*args,**kwargs): return fn(*args,**kwargs)
     monkeypatch.setattr(legacy,'run_in_threadpool',passthrough)
@@ -58,8 +124,11 @@ def test_department_pair_scope_filters_real_rows():
         where=[]; args=[]
         legacy._append_department_pair_scope(where,args,'')
         sql = ' AND '.join(where)
-        assert '(plant=? AND storage_location_code=?)' in sql
-        assert args == ['1007', 'C001', '1020', 'C002']
+        assert 'EXISTS (SELECT 1 FROM department_storage_master dept_scope' in sql
+        assert 'dept_scope.plant_code=plant' in sql
+        assert 'dept_scope.storage_location_code=storage_location_code' in sql
+        assert 'dept_scope.plant_code IN (?,?)' in sql
+        assert args == ['BF1', '1007', '1020']
     finally:
         legacy._AUTH_USER.reset(token)
 
@@ -77,7 +146,7 @@ def test_department_scope_applied_to_all_aggregate_read_paths():
     from pathlib import Path
     source=(Path(__file__).resolve().parents[1]/'app'/'legacy.py').read_text(encoding='utf-8')
     expected={
-        'task_map':("def task_map(","def normset(","_append_department_pair_scope(where,args,'')"),
+        'task_map':("def task_map(","def movement_calc(","_append_department_pair_scope(where,args,'')"),
         'summary':("def summary(","@app.get('/api/vertical-owners')","_append_department_pair_scope(where,args,'')"),
         'filters':("def filters(","def department_options(","_append_department_pair_scope(prefix_where,prefix_args,'')"),
         'unmapped':("def unmapped_prs(","@app.get('/api/unmapped-prs.xlsx')","_append_department_pair_scope(where,args,'')"),

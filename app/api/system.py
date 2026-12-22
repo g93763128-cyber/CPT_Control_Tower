@@ -1,12 +1,34 @@
 """Operational health endpoints for Windows service/reverse-proxy monitoring."""
 from fastapi import APIRouter
 from datetime import datetime, timezone
+from pydantic import BaseModel
 from app.core.config import settings, PLANT_GROUPS, SUPPLY_PR_PREFIXES
 from app.core.logging_config import logger
+from app.core.middleware import get_runtime_metrics
 
 router = APIRouter(tags=["operations"])
 
-@router.get("/health/live")
+
+class LivenessResponse(BaseModel):
+    status: str
+    service: str
+    utc: str
+
+
+class MetricsResponse(BaseModel):
+    requests_total: int
+    errors_total: int
+    slow_requests_total: int
+    rate_limited_total: int
+    sample_count: int
+    p50_ms: float
+    p95_ms: float
+    p99_ms: float
+    slow_threshold_ms: int
+    rate_limit_per_minute: int
+
+
+@router.get("/health/live", response_model=LivenessResponse)
 def liveness():
     return {"status": "alive", "service": "jsw-prpo-control-tower", "utc": datetime.now(timezone.utc).isoformat()}
 
@@ -51,3 +73,9 @@ def system_version():
         raise HTTPException(status_code=503, detail="Schema version is unavailable; run database migrations.") from exc
     return {"service": "jsw-prpo-control-tower", "build_id": BUILD_ID,
             "schema_version": schema_version, "api_version": "1"}
+
+
+@router.get("/api/system/metrics", response_model=MetricsResponse)
+def system_metrics():
+    """Expose bounded in-memory API latency (p50/p95/p99) and error counters."""
+    return get_runtime_metrics()
