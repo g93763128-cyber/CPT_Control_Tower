@@ -280,7 +280,9 @@ class SQLServerConnection:
             except Exception:
                 pass
             cur.execute(translated, tuple(params or ()))
-            self.in_transaction = True
+            head = translated.lstrip().split(None, 1)[0].upper() if translated and translated.strip() else ""
+            if head != "SELECT":
+                self.in_transaction = True
             lastrowid = None
             if "OUTPUT INSERTED.ID" in translated.upper():
                 got = cur.fetchone()

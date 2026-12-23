@@ -4,7 +4,7 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from datetime import date, timedelta
 from collections import Counter
-import os, csv, io, re, json, zipfile, hashlib, datetime, calendar, threading, sys, secrets, contextvars, time, logging, tempfile
+import os, csv, io, re, json, zipfile, hashlib, datetime, calendar, threading, sys, secrets, contextvars, time, logging, tempfile, asyncio
 from contextlib import contextmanager
 from starlette.concurrency import run_in_threadpool
 
@@ -354,11 +354,36 @@ async def enforce_dashboard_setting_defaults(request: Request, call_next):
 
 _DASHBOARD_API_CACHE={}
 _DASHBOARD_API_CACHE_LOCK=threading.RLock()
+_DASHBOARD_INFLIGHT_LOCKS: dict[object, asyncio.Lock] = {}
+_DASHBOARD_INFLIGHT_GUARD = threading.Lock()
 _DASHBOARD_CACHE_TTL_SECONDS=300
 _DASHBOARD_CACHE_PATHS={
     '/api/summary','/api/vertical-owners','/api/filters',
     '/api/department-options','/api/action-center','/api/action-center/movement','/api/records','/api/movement'
 }
+
+
+def _get_inflight_lock(key):
+    with _DASHBOARD_INFLIGHT_GUARD:
+        lock = _DASHBOARD_INFLIGHT_LOCKS.get(key)
+        if lock is None:
+            if len(_DASHBOARD_INFLIGHT_LOCKS) > 2000:
+                _DASHBOARD_INFLIGHT_LOCKS.clear()
+            lock = asyncio.Lock()
+            _DASHBOARD_INFLIGHT_LOCKS[key] = lock
+        return lock
+
+
+def _read_cached_dashboard_response(key, now):
+    with _DASHBOARD_API_CACHE_LOCK:
+        cached = _DASHBOARD_API_CACHE.get(key)
+        if cached and now - cached[0] < _DASHBOARD_CACHE_TTL_SECONDS:
+            body, status, headers, media_type = cached[1:]
+            out = Response(content=body, status_code=status, headers=headers, media_type=media_type)
+            out.headers['X-Dashboard-Cache'] = 'HIT'
+            return out
+    return None
+
 
 @app.middleware("http")
 async def cache_readonly_dashboard_responses(request: Request, call_next):
@@ -372,32 +397,35 @@ async def cache_readonly_dashboard_responses(request: Request, call_next):
         config_rev,data_rev,snapshot_id=await run_in_threadpool(_dashboard_cache_revisions)
     except Exception:
         return await call_next(request)
-    identity=(user.get('employeeId'),user.get('role'),user.get('department'),tuple(user.get('storage_locations') or []))
+    identity=(user.get('role'),user.get('department'),tuple(user.get('storage_locations') or []))
     key=(request.url.path,request.scope.get('query_string',b'').decode('latin1'),identity,str(config_rev),str(data_rev),str(snapshot_id))
     now=time.monotonic()
-    with _DASHBOARD_API_CACHE_LOCK:
-        cached=_DASHBOARD_API_CACHE.get(key)
-        if cached and now-cached[0]<_DASHBOARD_CACHE_TTL_SECONDS:
-            body,status,headers,media_type=cached[1:]
-            out=Response(content=body,status_code=status,headers=headers,media_type=media_type)
-            out.headers['X-Dashboard-Cache']='HIT'
-            return out
-        # Drop expired entries and bound memory.
-        for oldkey,value in list(_DASHBOARD_API_CACHE.items()):
-            if now-value[0]>_DASHBOARD_CACHE_TTL_SECONDS*3:
-                _DASHBOARD_API_CACHE.pop(oldkey,None)
-        if len(_DASHBOARD_API_CACHE)>1500:
-            _DASHBOARD_API_CACHE.clear()
-    response=await call_next(request)
-    if response.status_code==200 and 'application/json' in response.headers.get('content-type',''):
-        body=b''.join([chunk async for chunk in response.body_iterator])
-        headers={k:v for k,v in response.headers.items() if k.lower() not in ('content-length','content-encoding','transfer-encoding','set-cookie')}
+    hit = _read_cached_dashboard_response(key, now)
+    if hit is not None:
+        return hit
+    # Single-flight per cache key: concurrent requests for the same view wait
+    # for the first request to populate the cache instead of piling onto SQL Server.
+    async with _get_inflight_lock(key):
+        now = time.monotonic()
+        hit = _read_cached_dashboard_response(key, now)
+        if hit is not None:
+            return hit
         with _DASHBOARD_API_CACHE_LOCK:
-            _DASHBOARD_API_CACHE[key]=(now,body,response.status_code,headers,'application/json')
-        out=Response(content=body,status_code=response.status_code,headers=headers,media_type='application/json')
-        out.headers['X-Dashboard-Cache']='MISS'
-        return out
-    return response
+            for oldkey,value in list(_DASHBOARD_API_CACHE.items()):
+                if now-value[0]>_DASHBOARD_CACHE_TTL_SECONDS*3:
+                    _DASHBOARD_API_CACHE.pop(oldkey,None)
+            if len(_DASHBOARD_API_CACHE)>1500:
+                _DASHBOARD_API_CACHE.clear()
+        response=await call_next(request)
+        if response.status_code==200 and 'application/json' in response.headers.get('content-type',''):
+            body=b''.join([chunk async for chunk in response.body_iterator])
+            headers={k:v for k,v in response.headers.items() if k.lower() not in ('content-length','content-encoding','transfer-encoding','set-cookie')}
+            with _DASHBOARD_API_CACHE_LOCK:
+                _DASHBOARD_API_CACHE[key]=(now,body,response.status_code,headers,'application/json')
+            out=Response(content=body,status_code=response.status_code,headers=headers,media_type='application/json')
+            out.headers['X-Dashboard-Cache']='MISS'
+            return out
+        return response
 
 VERTICAL_MAP = {
     '1a. verify pr details':'GBS',
@@ -1247,80 +1275,84 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
     with db() as c:
         _ensure_supply_admin_tables(c)
         s=latest(c); sid=s['id']
-        where=['snapshot_id=?',_fast_creator_exclusion_sql(c)]; args=[sid]; where.append('1=1'+scope_sql(scope))
-        _append_department_pair_scope(where,args,'')
-        for v,col in [(business,'business'),(plant,'plant'),(location,'location'),
-                      (sourcing,'sourcing'),(step,'step_name'),(tat,'tat_status'),
-                      (task_owner,'task_owner'),(storage_location,'storage_location')]:
-            add_filter(where,args,v,col)
+        _fast_creator_exclusion_sql(c)
+        pt_where=['snapshot_id=?']; pt_args=[sid]
+        _append_department_pair_scope(pt_where,pt_args,'')
         cfg=ensure_settings(c)
         auth_user = _AUTH_USER.get()
-        # PR Creator is a PR Search / creator-analysis filter only. The main
-        # dashboard KPI population always represents the complete Supply cohort.
-        add_pr_prefix(where,args,pr_prefix)
-        if vertical:
-            where.append(vertical_sql()+' IN ('+','.join(['?']*len(vals(vertical)))+')')
-            args.extend(vals(vertical))
-        w=' AND '.join(where)
 
         # PO existence is a PR-level fact. Do not filter PO rows by workflow stage,
         # task owner, TAT or exact creator spelling; reconcile against the selected
         # pending PR population instead.
-        po_where=['snapshot_id=?',_fast_creator_exclusion_sql(c, 'po_records.')]; po_args=[sid]; po_where.append('1=1'+scope_sql(scope))
-        _append_department_pair_scope(po_where,po_args,'po_records.',po_table=True)
-        # PO existence is checked by PR number within the company/prefix scope.
-        # Do not require the PO row's plant/location to match the pending row:
-        # PR identity is the reconciliation key.
-        add_filter(po_where,po_args,business,'business')
-        add_pr_prefix(po_where,po_args,pr_prefix)
-        po_ids={r[0] for r in c.execute(
-            'SELECT DISTINCT pr_number FROM po_records WHERE '+' AND '.join(po_where),po_args
-        ) if r[0]}
+        # Keep the SQL predicates on po_records minimal so SQL Server never hits
+        # expression compilation limits (Error 8632); apply exclusion, scope,
+        # business, plant, location, sourcing, vertical and prefix checks in Python.
+        excluded_pr_set=set(_INACTIVE_CREATOR_CACHE.get('excluded_prs') or ())
+        is_dept=bool(auth_user and auth_user.get('role')=='USER_DEPARTMENT')
+        focus_businesses={'jsw steel ltd.','jsw green steel ltd.','jsw jfe steel limited'}
+        biz_filter={str(x).casefold() for x in vals(business)}
+        plant_filter={str(x).casefold() for x in vals(plant)}
+        loc_tokens=[
+            ('anjar' if str(x).strip().casefold() in ('anjar gujrat','gujarat anjar') else str(x).strip().casefold())
+            for x in vals(location) if str(x).strip()
+        ]
+        sourcing_filter={str(x).casefold() for x in vals(sourcing)}
+        vmap={'GBS':'gbs','LB':'location buyer','CPT':'cpc'}
+        vertical_src_filter={vmap[x] for x in vals(vertical) if x in vmap}
+        prefixes=tuple(PROCUREMENT_PREFIXES[pr_prefix]) if pr_prefix in PROCUREMENT_PREFIXES else ()
+        other_prefixes=('160','84','084','150','130')
 
-        # Separately calculate PO-created PRs for the selected creator / plant /
-        # location cohort, including PRs no longer present in Pending Cases.
-        po_cohort_where=['snapshot_id=?',_fast_creator_exclusion_sql(c, 'o.')]; po_cohort_args=[sid]
-        po_cohort_where.append('1=1'+scope_sql(scope))
+        def _po_row_matches(pr, biz_val, plt_val='', loc_val='', src_val='', check_cohort=False):
+            if not pr or pr in excluded_pr_set:
+                return False
+            biz=str(biz_val or '').casefold()
+            if scope!='all' and not is_dept and biz not in focus_businesses:
+                return False
+            if biz_filter and biz not in biz_filter:
+                return False
+            if prefixes and not str(pr).startswith(prefixes):
+                return False
+            if pr_prefix=='other' and str(pr).startswith(other_prefixes):
+                return False
+            if check_cohort:
+                if plant_filter and str(plt_val or '').casefold() not in plant_filter:
+                    return False
+                if loc_tokens:
+                    loc_norm=str(loc_val or '').strip().casefold()
+                    if not any(tok in loc_norm for tok in loc_tokens):
+                        return False
+                src=str(src_val or '').casefold()
+                if sourcing_filter and src not in sourcing_filter:
+                    return False
+                if vertical_src_filter and src not in vertical_src_filter:
+                    return False
+            return True
+
+        po_cohort_where=['snapshot_id=?']; po_cohort_args=[sid]
         _append_department_pair_scope(po_cohort_where,po_cohort_args,'o.',po_table=True)
-        for v,col in [(business,'business'),(plant,'plant'),(location,'location')]:
-            add_filter(po_cohort_where,po_cohort_args,v,col)
-        add_pr_prefix(po_cohort_where,po_cohort_args,pr_prefix)
-        if sourcing:
-            add_filter(po_cohort_where,po_cohort_args,sourcing,'sourcing')
-        if vertical:
-            vmap={'GBS':'GBS','LB':'Location Buyer','CPT':'CPC'}
-            source_values=[vmap[x] for x in vals(vertical) if x in vmap]
-            if source_values:
-                add_filter(po_cohort_where,po_cohort_args,'|'.join(source_values),'sourcing')
-        # Keep the source procurement classification with each PO-created PR.
-        # The dashboard verticals are CPT / GBS / LB, while Ariba's PO sheet
-        # records the corresponding sourcing values as CPC / GBS / Location Buyer.
-        # Counting PO-created PRs by these source values fixes the former hardcoded
-        # zero in the vertical workload chart without inferring a vertical from
-        # the PR creator or task owner.
-        po_rows_for_vertical=c.execute(
-            'SELECT DISTINCT o.pr_number,o.sourcing FROM po_records o WHERE '+' AND '.join(po_cohort_where),po_cohort_args
-        ).fetchall()
+        po_ids=set()
+        po_rows_for_vertical=[]
+        for r in c.execute(
+            'SELECT DISTINCT o.pr_number,o.sourcing,o.business,o.plant,o.location FROM po_records o WHERE '+' AND '.join(po_cohort_where),
+            po_cohort_args,
+        ):
+            if _po_row_matches(r[0], r[2]):
+                po_ids.add(r[0])
+            if _po_row_matches(r[0], r[2], r[3], r[4], r[1], check_cohort=True):
+                po_rows_for_vertical.append({'pr_number':r[0],'sourcing':r[1]})
         # Cumulative PO-created KPI: include every retained Ariba report snapshot,
         # while keeping the conversion-rate cohort above tied to the latest snapshot.
         # PRs repeated in multiple daily reports are counted once by PR number.
-        po_history_where=[_fast_creator_exclusion_sql(c, 'o.'),'1=1'+scope_sql(scope,'o')]
-        po_history_args=[]
+        po_history_where=[]; po_history_args=[]
         _append_department_pair_scope(po_history_where,po_history_args,'o.',po_table=True)
-        for v,col in [(business,'business'),(plant,'plant'),(location,'location')]:
-            add_filter(po_history_where,po_history_args,v,col,'o.')
-        add_pr_prefix(po_history_where,po_history_args,pr_prefix,'o.')
-        if sourcing:
-            add_filter(po_history_where,po_history_args,sourcing,'sourcing','o.')
-        if vertical:
-            vmap={'GBS':'GBS','LB':'Location Buyer','CPT':'CPC'}
-            source_values=[vmap[x] for x in vals(vertical) if x in vmap]
-            if source_values:
-                add_filter(po_history_where,po_history_args,'|'.join(source_values),'sourcing','o.')
-        po_history_rows=c.execute(
-            'SELECT DISTINCT o.pr_number FROM po_records o WHERE '+' AND '.join(po_history_where),
-            po_history_args
-        ).fetchall()
+        po_history_sql='SELECT DISTINCT o.pr_number,o.sourcing,o.business,o.plant,o.location FROM po_records o'
+        if po_history_where:
+            po_history_sql+=' WHERE '+' AND '.join(po_history_where)
+        po_history_rows=[
+            {'pr_number':r[0]}
+            for r in c.execute(po_history_sql,po_history_args)
+            if _po_row_matches(r[0], r[2], r[3], r[4], r[1], check_cohort=True)
+        ]
         po_created_all_ids={str(r['pr_number']).strip() for r in po_history_rows if r['pr_number']}
         # Resolve the selected storage-location scope before applying it to the
         # cumulative historical PO population. Previously this was initialized
@@ -1368,9 +1400,47 @@ def summary(business:str='',plant:str='',location:str='',sourcing:str='',step:st
         _SUMMARY_COLS = (
             "id, pr_number, step_name, task_start_date, begin_date, pr_value, "
             "tat_status, tat_days, pr_creator_name, pr_creator, task_owner, "
-            "location, plant, storage_location, storage_location_code, sourcing"
+            "location, plant, storage_location, storage_location_code, sourcing, business"
         )
-        all_rows=[dict(r) for r in c.execute(f"SELECT {_SUMMARY_COLS} FROM pending_tasks WHERE {w}",args)]
+        step_filter={str(x).casefold() for x in vals(step)}
+        tat_filter={str(x).casefold() for x in vals(tat)}
+        owner_filter={str(x).casefold() for x in vals(task_owner)}
+        storage_filter={str(x).casefold() for x in vals(storage_location)}
+        vertical_filter={str(x).casefold() for x in vals(vertical)}
+        all_rows=[]
+        for r in c.execute(f"SELECT {_SUMMARY_COLS} FROM pending_tasks WHERE {' AND '.join(pt_where)}",pt_args):
+            d=dict(r)
+            pr=d.get('pr_number')
+            if pr and pr in excluded_pr_set:
+                continue
+            biz=str(d.get('business') or '').casefold()
+            if scope!='all' and not is_dept and biz not in focus_businesses:
+                continue
+            if biz_filter and biz not in biz_filter:
+                continue
+            if plant_filter and str(d.get('plant') or '').casefold() not in plant_filter:
+                continue
+            if loc_tokens:
+                loc_norm=str(d.get('location') or '').strip().casefold()
+                if not any(tok in loc_norm for tok in loc_tokens):
+                    continue
+            if sourcing_filter and str(d.get('sourcing') or '').casefold() not in sourcing_filter:
+                continue
+            if step_filter and str(d.get('step_name') or '').casefold() not in step_filter:
+                continue
+            if tat_filter and str(d.get('tat_status') or '').casefold() not in tat_filter:
+                continue
+            if owner_filter and str(d.get('task_owner') or '').casefold() not in owner_filter:
+                continue
+            if storage_filter and str(d.get('storage_location') or '').casefold() not in storage_filter:
+                continue
+            if prefixes and not str(pr or '').startswith(prefixes):
+                continue
+            if pr_prefix=='other' and str(pr or '').startswith(other_prefixes):
+                continue
+            if vertical_filter and step_vertical(d.get('step_name')).casefold() not in vertical_filter:
+                continue
+            all_rows.append(d)
         raw_rows=[
             r for r in all_rows
             if not (str(r.get('step_name') or '').strip().lower().startswith('1.a verify pr details')
@@ -1674,15 +1744,16 @@ def vertical_owners(business:str='',plant:str='',location:str='',sourcing:str=''
                           (task_owner,'task_owner'),(storage_location,'storage_location')]:
             add_filter(where,args,value,col)
         add_pr_prefix(where,args,pr_prefix)
-        if vertical:
-            where.append(vertical_sql()+' IN ('+','.join('?' for _ in vals(vertical))+')')
-            args.extend(vals(vertical))
         po_where=['snapshot_id=?',_fast_creator_exclusion_sql(c, 'po_records.'),'1=1'+scope_sql(scope)]; po_args=[sid]
         _append_department_pair_scope(po_where,po_args,'po_records.',po_table=True)
         add_filter(po_where,po_args,business,'business')
         add_pr_prefix(po_where,po_args,pr_prefix)
         po_ids={r[0] for r in c.execute('SELECT DISTINCT pr_number FROM po_records WHERE '+' AND '.join(po_where),po_args) if r[0]}
-        task_rows=[dict(r) for r in c.execute(f'SELECT * FROM pending_tasks WHERE {" AND ".join(where)}',args)]
+        vertical_filter={str(x).casefold() for x in vals(vertical)}
+        task_rows=[
+            dict(r) for r in c.execute(f'SELECT * FROM pending_tasks WHERE {" AND ".join(where)}',args)
+            if not vertical_filter or step_vertical(r['step_name']).casefold() in vertical_filter
+        ]
         pending_ids={r['pr_number'] for r in task_rows if r.get('pr_number')} - po_ids
         task_rows=[r for r in task_rows if r.get('pr_number') in pending_ids]
 
@@ -1741,9 +1812,11 @@ def unmapped_prs(business:str='',plant:str='',location:str='',sourcing:str='',st
         for value,col in [(business,'business'),(plant,'plant'),(location,'location'),(sourcing,'sourcing'),(step,'step_name'),(tat,'tat_status'),(task_owner,'task_owner'),(storage_location,'storage_location')]: add_filter(where,args,value,col)
         # Creator selection is not a dashboard-wide population filter.
         add_pr_prefix(where,args,pr_prefix)
-        if vertical:
-            vv=vals(vertical); where.append(vertical_sql()+' IN ('+','.join('?' for _ in vv)+')'); args.extend(vv)
-        rows=[dict(r) for r in c.execute('SELECT * FROM pending_tasks WHERE '+' AND '.join(where),args)]
+        vertical_filter={str(x).casefold() for x in vals(vertical)}
+        rows=[
+            dict(r) for r in c.execute('SELECT * FROM pending_tasks WHERE '+' AND '.join(where),args)
+            if not vertical_filter or step_vertical(r['step_name']).casefold() in vertical_filter
+        ]
         po_where=['snapshot_id=?',_fast_creator_exclusion_sql(c, 'po_records.'),'1=1'+scope_sql(scope)]; po_args=[sid]
         _append_department_pair_scope(po_where,po_args,'po_records.',po_table=True)
         add_filter(po_where,po_args,business,'business'); add_pr_prefix(po_where,po_args,pr_prefix)
@@ -1898,8 +1971,7 @@ def records(q:str='',business:str='',plant:str='',location:str='',sourcing:str='
         for v,col in [(business,'business'),(plant,'plant'),(location,'location'),(sourcing,'sourcing'),(step,'step_name'),(tat,'tat_status'),(task_owner,'task_owner'),(storage_location,'storage_location')]: add_filter(wh,a,v,col,'p.')
         add_creator_filter(wh,a,pr_creator,'p.',ensure_settings(c))
         add_pr_prefix(wh,a,pr_prefix,'p.')
-        if vertical:
-            wh.append(vertical_sql('p')+' IN ('+','.join(['?']*len(vals(vertical)))+')'); a.extend(vals(vertical))
+        vertical_filter={str(x).casefold() for x in vals(vertical)}
         if q:
             pr_tokens=[t for t in re.split(r'[\s,;|]+',q.strip()) if t]
             if len(pr_tokens)>1 and all(t.isdigit() for t in pr_tokens):
@@ -1987,7 +2059,11 @@ def records(q:str='',business:str='',plant:str='',location:str='',sourcing:str='
             g['sourcing'] = ','.join(g.pop('_sourcing')) or None
             stages = g.pop('_stages')
             g['current_stage'] = ','.join(stages)
-            g['verticals'] = ','.join(dict.fromkeys(step_vertical(st) for st in stages))
+            verts = list(dict.fromkeys(step_vertical(st) for st in stages))
+            if vertical_filter and not any(v.casefold() in vertical_filter for v in verts):
+                g.pop('_owners'); g.pop('_sloc'); g.pop('_sloc_code')
+                continue
+            g['verticals'] = ','.join(verts)
             g['task_owners'] = ','.join(g.pop('_owners')) or None
             g['storage_location'] = ','.join(g.pop('_sloc')) or None
             g['storage_location_codes'] = ','.join(g.pop('_sloc_code')) or None
