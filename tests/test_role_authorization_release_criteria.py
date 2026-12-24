@@ -34,6 +34,54 @@ def test_auth_provider_config_is_public_for_the_sign_in_page():
     assert response.status_code==200
 
 
+def test_auth_provider_config_is_public_through_the_composed_app():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    response = TestClient(app).get('/api/auth/config')
+
+    assert response.status_code == 200
+    assert response.json()['authProvider'] in ('ldap', 'local')
+    assert isinstance(response.json()['ldapEnabled'], bool)
+
+
+def test_login_returns_service_unavailable_when_sql_account_lookup_fails(monkeypatch):
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from app.api import auth as auth_api
+    from app.database.sqlserver import DatabaseError
+    from app.main import app
+
+    monkeypatch.setenv('JSW_ENVIRONMENT', 'production')
+    monkeypatch.setenv('JSW_AUTH_PROVIDER', 'ldap')
+    monkeypatch.setattr(auth_api, 'get_auth_provider', lambda: 'ldap')
+    monkeypatch.setattr(
+        auth_api,
+        'authenticate_ldap_sync',
+        lambda email, password: SimpleNamespace(
+            display_name='Test User',
+            username=email,
+            email=email,
+            identities=[email],
+            employee_no=None,
+        ),
+    )
+    def account_lookup_failed(identity, email):
+        raise DatabaseError('connection failed')
+
+    monkeypatch.setattr(auth_api, 'find_dashboard_account', account_lookup_failed)
+    monkeypatch.setattr(auth_api, 'check_rate_limit', lambda email, ip: (('account', email), ('ip', ip)))
+
+    response = TestClient(app).post(
+        '/api/auth/login',
+        headers={'Origin': 'http://testserver'},
+        json={'username': 'person@jsw.in', 'password': 'not-logged'},
+    )
+
+    assert response.status_code == 503
+    assert 'SQL Server is temporarily unavailable' in response.json()['detail']
+
+
 def test_login_accepts_matching_host_origin():
     req=_request('POST','/api/auth/login')
     req.scope['headers']=[(b'host',b'testserver'),

@@ -92,6 +92,33 @@ def test_creator_exclusion_queries_scale_without_expanding_inactive_names_into_s
     assert result.endswith("excluded_creator.pr_number=p.pr_number)")
 
 
+def test_movement_creator_filter_uses_temp_table_for_large_cohorts():
+    from app import legacy
+
+    class FakeConnection:
+        def __init__(self):
+            self.batches = []
+
+        def execute(self, sql):
+            return sql
+
+        def executemany(self, sql, rows):
+            self.batches.append((sql, list(rows)))
+
+    where = []
+    conn = FakeConnection()
+    names = "|".join(f"Creator {index}" for index in range(2500))
+
+    legacy._add_pr_creator_name_temp_filter(conn, where, names)
+
+    assert where == [
+        "EXISTS (SELECT 1 FROM requested_pr_creator_names requested_creator "
+        "WHERE requested_creator.creator_name=pr_creator_name)"
+    ]
+    assert len(conn.batches[0][1]) == 2500
+    assert " IN (" not in where[0]
+
+
 def test_settings_no_longer_contains_visible_dashboard_filter_panel_and_quick_location_is_shared():
     html = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     js = (ROOT / "app/static/js/dashboard.js").read_text(encoding="utf-8")

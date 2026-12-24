@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from app.database.sqlserver import DatabaseError
+from app.database.sqlserver import DatabaseConfigurationError, DatabaseError
 
 from app.auth.service import (
     LDAPAuthenticationError,
@@ -102,7 +102,17 @@ async def auth_login(request: Request):
         clear_rate_limit(attempt_key, ip_key)
         account_lookup_started = time.perf_counter()
         _auth_logger.info("SQL dashboard account lookup started")
-        account_row = await run_in_threadpool(find_dashboard_account, identity, ad_email)
+        try:
+            account_row = await run_in_threadpool(find_dashboard_account, identity, ad_email)
+        except (DatabaseConfigurationError, DatabaseError) as exc:
+            _auth_logger.exception(
+                "SQL dashboard account lookup failed after %.1f ms",
+                (time.perf_counter() - account_lookup_started) * 1000,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="SQL Server is temporarily unavailable during sign-in. Please retry; if this continues, contact IT.",
+            ) from exc
         _auth_logger.info(
             "SQL dashboard account lookup finished duration_ms=%.1f found=%s active=%s",
             (time.perf_counter() - account_lookup_started) * 1000,
@@ -162,7 +172,7 @@ async def auth_login(request: Request):
         _auth_logger.info("SQL session creation started")
     try:
         await run_in_threadpool(create_auth_session, account, digest, employee_key, now, stamp)
-    except DatabaseError as exc:
+    except (DatabaseConfigurationError, DatabaseError) as exc:
         _auth_logger.error("SQL session creation failed after %.1f ms", (time.perf_counter() - session_started) * 1000)
         raise HTTPException(
             status_code=503,

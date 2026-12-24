@@ -39,7 +39,7 @@ if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
 else:
     BASE=Path(__file__).resolve().parents[1]
 app=FastAPI(title='JSW PR-to-PO Control Tower',version='1.0.0',docs_url=None,redoc_url=None,openapi_url=None)
-BUILD_ID='JSW-PRPO-PUBLIC-ORIGIN-21DEC2026'
+BUILD_ID='JSW-PRPO-PUBLIC-ORIGIN-24DEC2026-AUTHFIX4'
 
 _BF1_STORAGE_LOCATIONS = ('CS-BF MECH','CS-BF INST','CS-BF ELT','CS-BF-OPR','SUB-BF ELT &INST')
 _SCHEMA_READY = False
@@ -744,6 +744,22 @@ def add_filter(where,args,value,col,alias=''):
             args.extend(items)
 
 
+def _add_pr_creator_name_temp_filter(c, where, value, alias=''):
+    names = list(dict.fromkeys(vals(value)))
+    if not names:
+        return
+    c.execute('CREATE TEMP TABLE IF NOT EXISTS requested_pr_creator_names (creator_name TEXT PRIMARY KEY)')
+    c.execute('DELETE FROM requested_pr_creator_names')
+    c.executemany(
+        'INSERT INTO requested_pr_creator_names(creator_name) VALUES(?)',
+        [(name,) for name in names],
+    )
+    where.append(
+        'EXISTS (SELECT 1 FROM requested_pr_creator_names requested_creator '
+        f'WHERE requested_creator.creator_name={alias}pr_creator_name)'
+    )
+
+
 def add_creator_filter(where,args,value,alias='',cfg=None):
     """Filter by PR Creator, with narrowly-scoped Ariba ID/owner fallbacks.
 
@@ -820,7 +836,8 @@ def task_map(c,sid,scope='focus',pr_creator='',vertical='',filters=None,pr_numbe
     extra=scope_sql(scope)
     where=["snapshot_id=?", _fast_creator_exclusion_sql(c), "COALESCE(pr_number,'')<>''", "(LOWER(TRIM(COALESCE(step_name,''))) NOT LIKE '1.a verify pr details%' AND LOWER(TRIM(COALESCE(step_name,'')))<>'1a. verify pr details')", "1=1"+extra]; args=[sid]
     _append_department_pair_scope(where,args,'')
-    for value,col in [(pr_creator,'pr_creator_name'),(filters.get('business',''),'business'),(filters.get('plant',''),'plant'),(filters.get('location',''),'location'),(filters.get('sourcing',''),'sourcing'),(filters.get('step',''),'step_name'),(filters.get('tat',''),'tat_status'),(filters.get('task_owner',''),'task_owner'),(filters.get('storage_location',''),'storage_location')]:
+    _add_pr_creator_name_temp_filter(c, where, pr_creator)
+    for value,col in [(filters.get('business',''),'business'),(filters.get('plant',''),'plant'),(filters.get('location',''),'location'),(filters.get('sourcing',''),'sourcing'),(filters.get('step',''),'step_name'),(filters.get('tat',''),'tat_status'),(filters.get('task_owner',''),'task_owner'),(filters.get('storage_location',''),'storage_location')]:
         add_filter(where,args,value,col)
     add_pr_prefix(where,args,filters.get('pr_prefix',''))
     if pr_numbers:
