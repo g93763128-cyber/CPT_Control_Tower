@@ -33,6 +33,21 @@ def test_excluded_creator_pr_temp_table_translation_uses_connection_local_table(
         "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM excluded_supply_creator_prs x WHERE x.pr_number=p.pr_number)")
     assert "FROM #excluded_supply_creator_prs x" in lookup_sql
 
+def test_inactive_creator_names_temp_table_translation_uses_connection_local_table():
+    sql, _, _ = adapter()._translate(
+        "CREATE TEMP TABLE IF NOT EXISTS inactive_supply_creator_names (creator_name TEXT PRIMARY KEY)")
+    assert "IF OBJECT_ID(N'tempdb..#inactive_supply_creator_names', N'U') IS NULL" in sql
+    assert "CREATE TABLE #inactive_supply_creator_names (creator_name NVARCHAR(450) PRIMARY KEY)" in sql
+
+    insert_sql, _, _ = adapter()._translate(
+        "INSERT INTO inactive_supply_creator_names(creator_name) VALUES(?)", ("inactive user",))
+    assert insert_sql == "INSERT INTO #inactive_supply_creator_names(creator_name) VALUES(?)"
+
+    lookup_sql, _, _ = adapter()._translate(
+        "SELECT p.pr_number FROM pending_tasks p "
+        "JOIN inactive_supply_creator_names inactive ON inactive.creator_name=p.pr_creator_name")
+    assert "JOIN #inactive_supply_creator_names inactive" in lookup_sql
+
 def test_sqlserver_upsert_translation_uses_merge_and_holdlock():
     sql, params, _ = adapter()._translate(
         "INSERT INTO dashboard_config(config_key,config_value) VALUES('department_mapping',?) "

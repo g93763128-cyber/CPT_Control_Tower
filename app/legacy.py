@@ -3124,14 +3124,29 @@ def _fast_creator_exclusion_sql(c, alias='pending_tasks.'):
         if _INACTIVE_CREATOR_CACHE["rev"] != rev_key:
             excluded: set[str] = set()
             if inactive_names:
-                ph = ",".join("?" * len(inactive_names))
+                c.execute('CREATE TEMP TABLE IF NOT EXISTS inactive_supply_creator_names (creator_name TEXT PRIMARY KEY)')
+                c.execute('DELETE FROM inactive_supply_creator_names')
+                c.executemany(
+                    'INSERT INTO inactive_supply_creator_names(creator_name) VALUES(?)',
+                    [(name,) for name in inactive_names],
+                )
                 sqls = (
-                    f"SELECT DISTINCT pr_number FROM pending_tasks WHERE pr_number IS NOT NULL AND LOWER(TRIM(COALESCE(pr_creator_name,''))) IN ({ph})",
-                    f"SELECT DISTINCT pr_number FROM po_records WHERE pr_number IS NOT NULL AND LOWER(TRIM(COALESCE(pr_creator_name,''))) IN ({ph})",
-                    f"SELECT DISTINCT pr_number FROM pending_tasks WHERE snapshot_id=(SELECT id FROM snapshot_runs ORDER BY report_date DESC,id DESC LIMIT 1) AND pr_number IS NOT NULL AND LOWER(TRIM(COALESCE(task_owner,''))) IN ({ph})",
+                    "SELECT DISTINCT p.pr_number FROM pending_tasks p "
+                    "JOIN inactive_supply_creator_names inactive ON "
+                    "LOWER(TRIM(COALESCE(p.pr_creator_name,'')))=inactive.creator_name "
+                    "WHERE p.pr_number IS NOT NULL",
+                    "SELECT DISTINCT o.pr_number FROM po_records o "
+                    "JOIN inactive_supply_creator_names inactive ON "
+                    "LOWER(TRIM(COALESCE(o.pr_creator_name,'')))=inactive.creator_name "
+                    "WHERE o.pr_number IS NOT NULL",
+                    "SELECT DISTINCT p.pr_number FROM pending_tasks p "
+                    "JOIN inactive_supply_creator_names inactive ON "
+                    "LOWER(TRIM(COALESCE(p.task_owner,'')))=inactive.creator_name "
+                    "WHERE p.snapshot_id=(SELECT id FROM snapshot_runs ORDER BY report_date DESC,id DESC LIMIT 1) "
+                    "AND p.pr_number IS NOT NULL",
                 )
                 for query in sqls:
-                    excluded.update(str(r[0]).strip() for r in c.execute(query, inactive_names).fetchall() if r[0])
+                    excluded.update(str(r[0]).strip() for r in c.execute(query).fetchall() if r[0])
                 id_pairs = []
                 if "sagar gupta" in inactive_names:
                     id_pairs.append("01095091")

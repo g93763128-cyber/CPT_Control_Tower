@@ -47,6 +47,51 @@ def test_creator_exclusion_uses_temp_table_and_is_not_invalidated_by_role_change
     assert 'NOT IN (' not in helper
 
 
+def test_creator_exclusion_queries_scale_without_expanding_inactive_names_into_sql(monkeypatch):
+    from app import legacy
+
+    class Result:
+        def __init__(self, rows=()):
+            self.rows = rows
+
+        def fetchall(self):
+            return self.rows
+
+    class FakeConnection:
+        def __init__(self):
+            self.queries = []
+            self.batches = []
+
+        def execute(self, sql, params=()):
+            self.queries.append((sql, params))
+            if "SELECT creator_name FROM supply_creator_master" in sql:
+                return Result([(f"inactive {index}",) for index in range(2500)])
+            if "FROM pending_tasks p" in sql or "FROM po_records o" in sql:
+                return Result([("PR-1",)])
+            return Result()
+
+        def executemany(self, sql, rows):
+            self.batches.append((sql, list(rows)))
+
+    monkeypatch.setitem(legacy._INACTIVE_CREATOR_CACHE, "rev", None)
+    monkeypatch.setitem(legacy._INACTIVE_CREATOR_CACHE, "excluded_prs", ())
+    monkeypatch.setattr(legacy, "_dashboard_cache_revisions", lambda: (1, 2, 3))
+    conn = FakeConnection()
+
+    result = legacy._fast_creator_exclusion_sql(conn, "p.")
+
+    creator_queries = [
+        sql for sql, _ in conn.queries
+        if "JOIN inactive_supply_creator_names" in sql
+    ]
+    assert len(creator_queries) == 3
+    assert all(" IN (" not in sql for sql in creator_queries)
+    assert all(not params for sql, params in conn.queries if sql in creator_queries)
+    name_batch = next(rows for sql, rows in conn.batches if "inactive_supply_creator_names" in sql)
+    assert len(name_batch) == 2500
+    assert result.endswith("excluded_creator.pr_number=p.pr_number)")
+
+
 def test_settings_no_longer_contains_visible_dashboard_filter_panel_and_quick_location_is_shared():
     html = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     js = (ROOT / "app/static/js/dashboard.js").read_text(encoding="utf-8")

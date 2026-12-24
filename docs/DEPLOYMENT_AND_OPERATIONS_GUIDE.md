@@ -120,6 +120,7 @@ The DBA must include `CPTControlTower` in the corporate SQL Server backup and re
 | Login failed | Confirm SQL authentication mode, account enabled, password, database access and account lockout. |
 | Schema identity default schema error | DBA must set the identity's default schema to `dbo`. |
 | Dashboard reports missing or outdated schema | Apply the one-time schema bootstrap using the approved schema identity, then restart and check `/health/ready`; do not grant DDL to the normal runtime identity. |
+| Dashboard data request returns SQL Server error 8632 | Deploy the release with bounded inactive-creator filtering and restart the application; this fix requires no database schema change or Ariba re-import. |
 | LDAP login fails | Check LDAP host, port 636, TLS certificate trust, base DN, domain and network route with IT. |
 | Dashboard appears to show old data after a report publication | Confirm the report date in SQL `snapshot_runs`, check dashboard API responses and reload; ask IT to inspect data revision and cache behavior. |
 | One user sees different data | Check role/plant/department scope and confirm all app instances use the same SQL database. |
