@@ -53,7 +53,7 @@ python -m venv .venv
 
 1. Ask the DBA to confirm that the existing database `CPTControlTower` is available. The application does not create a SQL Server database.
 2. For a fresh installation or approved schema change, configure `.env` with the temporary schema identity. Keep `JSW_SQLSERVER_DRIVER` set to the driver installed on the server, `JSW_SQLSERVER_ENCRYPT=yes`, and `JSW_SQLSERVER_TRUST_CERT=no` unless IT's certificate design requires an approved change.
-3. During the deployment window, run `provision_super_admin.py` with the approved administrator email. It applies the idempotent schema bootstrap and provisions that application role. Existing Ariba report rows are retained. A fresh database receives empty report tables.
+3. During the deployment window, run `python provision_super_admin.py --email <approved-jsw-email>` (add `--employee-id <employee-id>` if AD returns a separate employee ID). It applies the idempotent schema bootstrap and provisions that application role. Existing Ariba report rows are retained. A fresh database receives empty report tables. It will not replace a different active Super Admin.
 4. Replace the temporary schema credentials in `.env` with the least-privilege runtime identity. For an already initialized database with no schema changes, skip the bootstrap and configure the runtime identity directly.
 5. Run `run_dashboard.py`. Normal startup performs read-only schema verification; it does not run schema DDL or scan/delete expired sessions before Uvicorn starts.
 

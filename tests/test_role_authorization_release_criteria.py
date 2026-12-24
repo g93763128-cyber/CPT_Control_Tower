@@ -179,7 +179,7 @@ def test_department_scope_applied_to_all_aggregate_read_paths():
     source=(Path(__file__).resolve().parents[1]/'app'/'legacy.py').read_text(encoding='utf-8')
     expected={
         'task_map':("def task_map(","def movement_calc(","_append_department_pair_scope(where,args,'')"),
-        'summary':("def summary(","@app.get('/api/vertical-owners')","_append_department_pair_scope(where,args,'')"),
+        'summary':("def summary(","@app.get('/api/vertical-owners')","_append_department_pair_scope(pt_where,pt_args,'')"),
         'filters':("def filters(","def department_options(","_append_department_pair_scope(prefix_where,prefix_args,'')"),
         'unmapped':("def unmapped_prs(","@app.get('/api/unmapped-prs.xlsx')","_append_department_pair_scope(where,args,'')"),
     }

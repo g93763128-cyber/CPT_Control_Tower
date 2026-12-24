@@ -119,7 +119,10 @@ def test_distinct_aggregate_values_are_deduplicated_without_losing_order():
     assert row["po_numbers"] == "PO-1,PO-2"
 
 
-def test_super_admin_provisioning_has_requested_default_email():
-    from pathlib import Path
-    source = (Path(__file__).resolve().parents[1] / "provision_super_admin.py").read_text(encoding="utf-8")
-    assert 'default="gourav.kulaste@jsw.in"' in source
+def test_super_admin_provisioning_requires_an_explicit_email():
+    from provision_super_admin import build_parser
+
+    email_action = next(action for action in build_parser()._actions if action.dest == "email")
+
+    assert email_action.required
+    assert email_action.default is None

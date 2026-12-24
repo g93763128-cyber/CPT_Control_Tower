@@ -16,11 +16,11 @@ jobs:
         with:
           node-version: '20'
       - name: Install dependencies
-        run: pip install -r requirements.txt pytest pip-audit
+        run: pip install -r requirements.txt pytest pip-audit httpx2
       - name: Audit Python dependencies
         run: pip-audit -r requirements.txt
       - name: Python compile
-        run: python -m compileall -q app run_dashboard.py migrate_database.py initialize_sql_schema.py
+        run: python -m compileall -q app run_dashboard.py provision_super_admin.py
       - name: Unit tests
         run: pytest -q
       - name: JavaScript syntax

@@ -12,7 +12,7 @@ The repository has an idempotent bootstrap function, `ensure_latest_schema()`, b
 
 1. Back up the database and use a deployment window.
 2. Temporarily configure `.env` with the DBA-approved schema identity.
-3. Run `provision_super_admin.py` with the existing/approved administrator email. The command invokes the schema bootstrap and provisions or updates that administrator.
+3. Run `python provision_super_admin.py --email <approved-jsw-email>` (add `--employee-id <employee-id>` if AD returns a separate employee ID). The command invokes the schema bootstrap and provisions or updates that administrator. It will not replace a different active Super Admin.
 4. Replace the schema identity in `.env` with the least-privilege web runtime identity.
 5. Start `run_dashboard.py` and verify `/health/ready`.
 
